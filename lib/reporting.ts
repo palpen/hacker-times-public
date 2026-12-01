@@ -2,6 +2,7 @@ import {withGamesTopic} from './games-topic';
 import {extractPublicationDate} from './article-publication';
 import {boundedBody,boundedBytes,RequestError} from './security';
 import {extractArticleHtml} from './article-extraction';
+import {extractArticlePdf,githubPdfSource} from './article-pdf';
 import {CollectionError,collectionFailure} from './collection-error';
 import { publicUrl, ranking, classifyTopic, selectStories, type Candidate } from './news';
 import {policyVersion,policyConfig,monthPolicyConfig,unifiedSectionPolicyVersion,unifiedSectionPolicyConfig,unifiedSectionRanking,classifyTopicV4,topicTags,selectUnifiedMonthlyStories} from './policy';
@@ -29,12 +30,12 @@ async function boundedText(response:Response,limit=1_500_000){
 // Lexical defense is not DNS pinning. Use only Workers global fetch: no private network bindings.
 export function publicFetchUrl(url:string){if(!publicUrl(url))return false;return !/(^|\.)chatgpt\.site$/.test(new URL(url).hostname);}
 function timedOut(error:unknown){return error instanceof Error&&['AbortError','TimeoutError'].includes(error.name);}
-export async function safeFetch(url:string):Promise<{response:Response;finalUrl:string}>{
+export async function safeFetch(url:string,accept='text/html,application/xhtml+xml'):Promise<{response:Response;finalUrl:string}>{
  let current=url;
  for(let n=0;n<4;n++){
   if(!publicFetchUrl(current))throw new SourceFetchError('fetch_url_rejected');
   let response:Response;
-  try{response=await fetch(current,{headers:{'user-agent':USER_AGENT,'accept':'text/html,application/xhtml+xml'},redirect:'manual',signal:AbortSignal.timeout(10000)});}
+  try{response=await fetch(current,{headers:{'user-agent':USER_AGENT,accept},redirect:'manual',signal:AbortSignal.timeout(10000)});}
   catch(error){throw new SourceFetchError(timedOut(error)?'fetch_timeout':error instanceof Error&&/too many subrequests/i.test(error.message)?'fetch_request_limit':'fetch_network_error');}
   if(response.status>=300&&response.status<400){
    const location=response.headers.get('location');void response.body?.cancel().catch(()=>{});
@@ -50,8 +51,18 @@ type ArticleResult={articleStatus:string;excerpt:string;imageCandidates:string[]
 export async function article(url:string,options:{fullText?:boolean;originalTitle?:string}={}):Promise<ArticleResult>{
  let response:Response|undefined,readingBody=false;
  try{
-  const fetched=await safeFetch(url);response=fetched.response;
+  if(!publicFetchUrl(url))throw new SourceFetchError('fetch_url_rejected');
+  const sourceUrl=githubPdfSource(url);
+  const fetched=await safeFetch(sourceUrl,'text/html,application/xhtml+xml,application/pdf');response=fetched.response;
   if(!response.ok){void response.body?.cancel().catch(()=>{});return {articleStatus:'unavailable_http_'+response.status,excerpt:'',imageCandidates:[]};}
+  const mime=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  const pdfPath=[url,fetched.finalUrl].some(value=>/\.pdf$/i.test(new URL(value).pathname));
+  if(mime==='application/pdf'||((!mime||mime==='application/octet-stream'||mime==='binary/octet-stream'||mime==='text/plain')&&pdfPath)){
+   readingBody=true;
+   const pdf=await extractArticlePdf(response,options.fullText);
+   return {articleStatus:pdf.status,excerpt:pdf.excerpt,imageCandidates:[]};
+  }
+  if(sourceUrl!==url){void response.body?.cancel().catch(()=>{});return {articleStatus:'invalid_pdf',excerpt:'',imageCandidates:[]};}
   if(!/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(response.headers.get('content-type')||'')){void response.body?.cancel().catch(()=>{});return {articleStatus:'non_html',excerpt:'',imageCandidates:[]};}
   readingBody=true;
   const html=await boundedText(response,MAX_ARTICLE_HTML_BYTES);
