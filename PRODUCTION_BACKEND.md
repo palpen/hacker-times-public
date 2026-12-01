@@ -356,6 +356,15 @@ still determines whether the supplied evidence supports a faithful summary;
 HTML success alone is never sufficient. Invalid image metadata only omits the
 image, rather than discarding usable article text.
 
+The article fetcher also accepts PDFs with a text layer. For public GitHub
+`blob` links to a PDF, it fetches the raw file but keeps the original story link.
+It checks the PDF signature and reads at most 6 MB in 10 seconds, extracting
+text from up to the first 12 pages. The evidence limit is 8,500 characters for
+the newspaper and 24,000 for full-text callers. Like HTML, PDF excerpts are
+untrusted evidence for the existing editorial workflow. There is no OCR or
+image rendering; malformed, encrypted, or textless documents can remain
+unavailable. This affects new source fetches, not already-published editions.
+
 The scheduled publisher can recover an unavailable summary from an RSS or Atom
 entry whose article URL matches the selected story. It checks a same-origin feed
 declared by the page or a known publisher feed. The entry must have a usable

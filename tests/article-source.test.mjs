@@ -18,6 +18,50 @@ const prose='The fictional Finch Archive introduced a sorting system that groups
 const selected={id:7001,title:'Fictional archive introduces paper sorting',url,score:30,comments:12,time:1794268800,category:'Technology',editorialScore:10,placement:'section'};
 const snapshot={generatedAt:'2026-11-15T23:00:00.000Z',selectedStories:[selected]};
 
+function samplePdf(text){
+ const stream=text?`BT /F1 12 Tf 60 710 Td (${text}) Tj ET`:'';
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+  `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+ let document='%PDF-1.4\n';const offsets=[];
+ for(const [i,object] of objects.entries()){offsets.push(document.length);document+=`${i+1} 0 obj\n${object}\nendobj\n`;}
+ const xref=document.length;
+ return new Uint8Array(Buffer.from(document+`xref\n0 6\n0000000000 65535 f \n${offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`));
+}
+
+test('GitHub PDF story reads raw bytes and reaches the editorial model as article evidence',async()=>{
+ const articleUrl='https://github.com/fictional/archive/blob/main/reports/finch.pdf?display=1';
+ const candidate={...selected,url:articleUrl};
+ globalThis.fetch=async(request,options)=>{
+  assert.equal(request,'https://raw.githubusercontent.com/fictional/archive/main/reports/finch.pdf');
+  assert.match(options.headers.accept,/application\/pdf/);
+  return new Response(samplePdf(prose),{headers:{'content-type':'application/octet-stream'}});
+ };
+ const source=await collectSource({...snapshot,selectedStories:[candidate]},candidate.id);
+ assert.equal(source.status,'fetched');assert.equal(source.kind,'article');assert.equal(source.url,articleUrl);
+ assert.equal(source.excerpt,prose);
+ const copy={headline:candidate.title,summary:prose,shortSummary:prose,summarySource:'article'};
+ const result=await generateEditorialCopy(source,candidate,{apiKey:'fictional',model:'gpt-6-luna',maxOutputTokens:1024},async(_url,options)=>{
+  const request=JSON.parse(options.body);
+  assert.deepEqual(JSON.parse(request.input[0].content[0].text),{originalTitle:candidate.title,evidenceKind:'article',sourceText:prose});
+  return Response.json({status:'completed',usage:{input_tokens:100,output_tokens:40,total_tokens:140},output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:JSON.stringify(copy)}]}]});
+ });
+ assert.equal(result.story.summarySource,'article');
+});
+
+test('direct PDF MIME works without an extension; invalid, textless, and oversized PDFs stay unavailable',async()=>{
+ const headers={'content-type':'application/pdf'};
+ globalThis.fetch=async()=>new Response(samplePdf(prose),{headers});
+ assert.equal((await article(url)).excerpt,prose);
+ globalThis.fetch=async()=>new Response('fictional but not a PDF',{headers});
+ assert.equal((await article(url)).articleStatus,'invalid_pdf');
+ globalThis.fetch=async()=>new Response(samplePdf(''),{headers});
+ assert.equal((await article(url)).articleStatus,'pdf_no_extractable_text');
+ let cancelled=false;
+ globalThis.fetch=async()=>new Response(new ReadableStream({cancel(){cancelled=true;}}),{headers:{...headers,'content-length':'6000001'}});
+ assert.equal((await article(url)).articleStatus,'fetch_body_too_large');assert.equal(cancelled,true);
+});
+
 test('script-heavy two-megabyte pages yield clean, bounded article text',async()=>{
  const html=`<html><head><title>Finch Archive</title><script>${'x'.repeat(2_000_000)}</script></head><body><nav>Navigation must not enter evidence</nav><article><button onclick="value > 3 ? alert('leak') : null">Copy link</button><div class="social-share">Share this story</div><p>${prose}</p><p>Caf&eacute; &amp; archive <em>notes</em>.</p><svg><title>Decorative logo</title></svg><aside>Unrelated recommendations</aside></article></body></html>`;
  globalThis.fetch=async()=>htmlResponse(html,{'content-length':'420000','content-encoding':'br'});
@@ -158,7 +202,7 @@ test('publisher restrictions and unsupported formats stay explicit without retri
   const source=await collectSource(snapshot,selected.id);
   assert.equal(source.status,status===429?'temporarily_rate_limited':'unavailable_http_'+status);assert.equal(source.kind,'unavailable');assert.equal(calls,1);
  }
- for(const type of ['application/pdf','text/plain','text/html-invalid']){
+ for(const type of ['image/png','text/plain','text/html-invalid']){
   globalThis.fetch=async()=>new Response('Unsupported',{headers:{'content-type':type}});
   assert.equal((await article(url)).articleStatus,'non_html');
  }
