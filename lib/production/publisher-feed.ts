@@ -8,6 +8,8 @@ const feeds:Record<string,string>={
   'theatlantic.com':'https://www.theatlantic.com/feed/all/',
   'ft.com':'https://www.ft.com/technology?format=rss',
   'scmp.com':'https://www.scmp.com/rss/36/feed/',
+  'synthanatomy.com':'https://synthanatomy.com/feed/',
+  'netflixtechblog.com':'https://netflixtechblog.com/feed',
   'wsj.com':'https://feeds.content.dowjones.io/public/rss/RSSWSJD',
 };
 export function publisherFeedUrl(article:string,declared?:string):string|undefined {
@@ -32,6 +34,10 @@ function articleKey(value:string):string {
     if(url.pathname==='/'||url.hash.startsWith('#/')||url.hash.startsWith('#!'))return '';
     if(host==='wsj.com')url.searchParams.delete('mod');
     if(host==='ft.com')for(const key of Array.from(url.searchParams.keys()))if(/^syn-[a-z0-9]+$/i.test(key))url.searchParams.delete(key);
+    if(host==='netflixtechblog.com'){
+      const tags=url.searchParams.getAll('source');
+      if(tags.length===1&&/^rss----[a-f0-9]+---[0-9]+$/.test(tags[0]))url.searchParams.delete('source');
+    }
     return normalizeArticleUrl(url.href);
   }catch{return '';}
 }

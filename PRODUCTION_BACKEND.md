@@ -369,7 +369,32 @@ The scheduled publisher can recover an unavailable summary from an RSS or Atom
 entry whose article URL matches the selected story. It checks a same-origin feed
 declared by the page or a known publisher feed. The entry must have a usable
 description and a timestamp at or before the snapshot. Ambiguous matches are
-discarded. A feed summary uses the existing editorial model and spending limits.
+discarded. Synth Anatomy and Netflix TechBlog have registered feeds. Only the
+Netflix TechBlog host ignores its single known Medium RSS tracking value
+(`source=rss----<hex>---<number>`); other `source` values still identify distinct
+URLs. A feed summary uses the existing editorial model and spending limits.
+
+If an HTML page has no usable evidence, the fetcher can follow one immediate
+`meta http-equiv=refresh` in its explicit document head. The target must be on
+the fetched page's exact origin and pass the normal public-URL checks. The extra
+request cannot follow another redirect or execute scripts. Evidence comes from
+the destination; edition links and identity remain tied to the selected URL.
+
+Worker logs include `hacker_times.article_summary` records for recoveries and
+blank/error outcomes. Use `generatedAt`, `storyId`, and `sourceStatus` to separate
+rate limits, access denials, and lack of usable text from editorial and staging
+failures. Recovery routes are `publisher_feed`, `archived_summary`, or
+`html_refresh`. These records omit URLs, source text, headers, provider bodies,
+and error messages. Existing retry and safety policies are unchanged.
+
+December 1 replay (13:00:27.022 UTC, 10 prior blanks): validated evidence for
+Netflix via RSS and the transistor chart via HTML refresh from the Mac. The
+Synth Anatomy article loaded directly there; a separate exact-feed probe
+verified the fallback used if that page is blocked. December 2 holdout
+(04:00:27.603 UTC, five blanks not in the pinned ten): no additional feed or
+HTML-refresh matches; one already-fetched story still yielded direct evidence.
+These were evidence-only reads, not generated summaries or Worker deployment
+measurements. No model requests, publisher writes, or archive changes.
 
 For an unreadable tutorial or explainer, the newsroom can reuse fully sourced
 copy from a published edition within the preceding 72 hours. The title and

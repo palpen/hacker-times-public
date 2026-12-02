@@ -1,3 +1,4 @@
+import {parseDocument} from 'htmlparser2';
 import {withGamesTopic} from './games-topic';
 import {extractPublicationDate} from './article-publication';
 import {boundedBody,boundedBytes,RequestError} from './security';
@@ -30,9 +31,9 @@ async function boundedText(response:Response,limit=1_500_000){
 // Lexical defense is not DNS pinning. Use only Workers global fetch: no private network bindings.
 export function publicFetchUrl(url:string){if(!publicUrl(url))return false;return !/(^|\.)chatgpt\.site$/.test(new URL(url).hostname);}
 function timedOut(error:unknown){return error instanceof Error&&['AbortError','TimeoutError'].includes(error.name);}
-export async function safeFetch(url:string,accept='text/html,application/xhtml+xml'):Promise<{response:Response;finalUrl:string}>{
+export async function safeFetch(url:string,accept='text/html,application/xhtml+xml',options:{singleHop?:boolean}={}):Promise<{response:Response;finalUrl:string}>{
  let current=url;
- for(let n=0;n<4;n++){
+ for(let n=0;n<(options.singleHop?1:4);n++){
   if(!publicFetchUrl(current))throw new SourceFetchError('fetch_url_rejected');
   let response:Response;
   try{response=await fetch(current,{headers:{'user-agent':USER_AGENT,accept},redirect:'manual',signal:AbortSignal.timeout(10000)});}
@@ -47,13 +48,31 @@ export async function safeFetch(url:string,accept='text/html,application/xhtml+x
  }
  throw new SourceFetchError('fetch_redirect_limit');
 }
-type ArticleResult={articleStatus:string;excerpt:string;imageCandidates:string[];articlePublishedAt?:string|null;pageTitle?:string;description?:string;publisher?:string;feedUrl?:string};
+// Honor only an explicit, immediate refresh in the document head, not
+// script, iframes, body content, base URLs, or multiple competing directives.
+function htmlRefreshTarget(html:string,from:string):string|undefined {
+ const doc=parseDocument(html.slice(0,16_384));
+ const root=doc.children.find(node=>node.type==='tag'&&node.name==='html');
+ const head=(root?.type==='tag'?root.children:doc.children).find(node=>node.type==='tag'&&node.name==='head');
+ if(head?.type!=='tag')return;
+ const refresh=head.children.filter(node=>node.type==='tag'&&node.name==='meta'&&node.attribs['http-equiv']?.trim().toLowerCase()==='refresh');
+ if(refresh.length!==1||refresh[0].type!=='tag')return;
+ const match=/^0(?:\.0+)?\s*;\s*url\s*=\s*(?:"([^"]+)"|'([^']+)'|([^"'\s]+))\s*$/i.exec(refresh[0].attribs.content?.trim()||'');
+ if(!match)return;
+ try{
+  const base=new URL(from),next=new URL(match[1]??match[2]??match[3],base);
+  next.hash='';base.hash='';
+  if(next.origin===base.origin&&next.href!==base.href&&publicFetchUrl(next.href))return next.href;
+ }catch{/* A malformed refresh leaves the original source intact. */}
+}
+type ArticleResult={articleStatus:string;excerpt:string;imageCandidates:string[];articlePublishedAt?:string|null;pageTitle?:string;description?:string;publisher?:string;feedUrl?:string;htmlRedirect?:true};
 export async function article(url:string,options:{fullText?:boolean;originalTitle?:string}={}):Promise<ArticleResult>{
  let response:Response|undefined,readingBody=false;
  try{
   if(!publicFetchUrl(url))throw new SourceFetchError('fetch_url_rejected');
   const sourceUrl=githubPdfSource(url);
-  const fetched=await safeFetch(sourceUrl,'text/html,application/xhtml+xml,application/pdf');response=fetched.response;
+  const accept='text/html,application/xhtml+xml,application/pdf';
+  let fetched=await safeFetch(sourceUrl,accept);response=fetched.response;
   if(!response.ok){void response.body?.cancel().catch(()=>{});return {articleStatus:'unavailable_http_'+response.status,excerpt:'',imageCandidates:[]};}
   const mime=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
   const pdfPath=[url,fetched.finalUrl].some(value=>/\.pdf$/i.test(new URL(value).pathname));
@@ -65,9 +84,21 @@ export async function article(url:string,options:{fullText?:boolean;originalTitl
   if(sourceUrl!==url){void response.body?.cancel().catch(()=>{});return {articleStatus:'invalid_pdf',excerpt:'',imageCandidates:[]};}
   if(!/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(response.headers.get('content-type')||'')){void response.body?.cancel().catch(()=>{});return {articleStatus:'non_html',excerpt:'',imageCandidates:[]};}
   readingBody=true;
-  const html=await boundedText(response,MAX_ARTICLE_HTML_BYTES);
+  let html=await boundedText(response,MAX_ARTICLE_HTML_BYTES);
   readingBody=false;
-  const source=extractArticleHtml(html,options);
+  let source=extractArticleHtml(html,options);
+  const target=source.excerpt||source.description?undefined:htmlRefreshTarget(html,fetched.finalUrl);
+  if(target){
+   // Exactly one extra request. Do not follow a server redirect from this
+   // document-provided URL, or let its content initiate another refresh.
+   fetched=await safeFetch(target,accept,{singleHop:true});response=fetched.response;
+   if(!response.ok){void response.body?.cancel().catch(()=>{});return {articleStatus:'unavailable_http_'+response.status,excerpt:'',imageCandidates:[]};}
+   if(!/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(response.headers.get('content-type')||'')){void response.body?.cancel().catch(()=>{});return {articleStatus:'non_html',excerpt:'',imageCandidates:[]};}
+   readingBody=true;
+   html=await boundedText(response,MAX_ARTICLE_HTML_BYTES);
+   readingBody=false;
+   source=extractArticleHtml(html,options);
+  }
   // Broken optional image metadata must never discard otherwise usable text.
   let image='';try{if(source.image)image=new URL(source.image,fetched.finalUrl).href;}catch{/* Omit invalid metadata. */}
   let feedUrl:string|undefined;
@@ -77,7 +108,7 @@ export async function article(url:string,options:{fullText?:boolean;originalTitl
   }catch{/* Ignore invalid discovery metadata. */}
   const {excerpt,description,pageTitle,publisher}=source;
   const available=!!(excerpt||description);
-  return {articleStatus:available?'fetched':'insufficient_source_text',articlePublishedAt:extractPublicationDate(html,fetched.finalUrl),pageTitle,description,publisher,excerpt,...(feedUrl?{feedUrl}:{}),
+  return {...(target&&available?{htmlRedirect:true as const}:{}),articleStatus:available?'fetched':'insufficient_source_text',articlePublishedAt:extractPublicationDate(html,fetched.finalUrl),pageTitle,description,publisher,excerpt,...(feedUrl?{feedUrl}:{}),
    imageCandidates:available&&image&&publicUrl(image)?[image]:[]};
  }catch(error){
   void response?.body?.cancel().catch(()=>{});

@@ -434,6 +434,7 @@ export class Newsroom {
     if(path==='/source'){
      const source=args.source as Source;
      if(source?.archive!==undefined||source?.feedUrl!==undefined&&(typeof source.feedUrl!=='string'||publisherFeedUrl(source.url,source.feedUrl)!==source.feedUrl))throw new RequestError('Invalid source recovery metadata');
+     if(source?.htmlRedirect!==undefined&&(source.htmlRedirect!==true||source.kind!=='article'||source.status!=='fetched'))throw new RequestError('Invalid source redirect marker');
      if(source?.publisher!==undefined&&(typeof source.publisher!=='string'||source.publisher.length>240||/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(source.publisher)))throw new RequestError('Invalid source publisher');
      if(source?.imageCandidate!==undefined&&(source.kind!=='article'||!publicFetchUrl(source.imageCandidate)))throw new RequestError('Invalid publisher image candidate');
      if(!source||source.generatedAt!==at||!s.selectedStories.some(x=>x.id===source.id&&x.url===source.url)||!['article','hn_post','unavailable'].includes(source.kind)||source.excerpt.length>8500||source.description.length>700||source.fingerprint!==await digest({...source,fingerprint:undefined}))throw new RequestError('Invalid source record');
