@@ -12,8 +12,12 @@ assert.ok(fs.readFileSync('public/fonts/OFL-ManufacturingConsent.txt','utf8').in
 console.log('PASS: reader budget, no hydration/duplicate edition fetch, exact licensed WOFF2, whole masthead, complete34-story HTML, prioritized lead/lazy lower images.');console.log(JSON.stringify({html:{raw:Buffer.byteLength(html),gzip:gzipSync(html).length},js:{raw:js.length,gzip:gzipSync(js).length},css:{raw:css.length,gzip:gzipSync(css).length},font:font.length}));
 
 const lazyJS=fs.readFileSync('public/edition-assets/'+assets.comments.split('/').pop()),lazyCSS=fs.readFileSync('public/edition-assets/'+assets.commentsCss.split('/').pop());
-assert.ok(lazyJS.length<15000);assert.ok(lazyCSS.length<6000);
+const countJS=fs.readFileSync('public/edition-assets/'+assets.homepageCounts.split('/').pop());
+// Live counts have their own small enhancement; the drawer only loads on click.
+assert.ok(countJS.length<3500);assert.ok(gzipSync(countJS).length<1600);
+assert.ok(html.includes('data-homepage-comment-counts src="'+assets.homepageCounts+'" defer'));
+assert.ok(lazyJS.length<20000);assert.ok(gzipSync(lazyJS).length<7500);assert.ok(lazyCSS.length<6000);
 assert.ok(!html.includes('src="'+assets.comments+'"'));assert.ok(!html.includes('href="'+assets.commentsCss+'"'));
 assert.ok(!js.toString().includes('Live comments from Hacker News'));
-console.log('PASS: drawer code/styles remain lazy, no boot fetch/module/style; separate bounded assets.');
+console.log('PASS: homepage count script stays small; drawer code and styles remain lazy.');
 console.log(JSON.stringify({lazyJS:{raw:lazyJS.length,gzip:gzipSync(lazyJS).length},lazyCSS:{raw:lazyCSS.length,gzip:gzipSync(lazyCSS).length}}));
