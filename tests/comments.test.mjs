@@ -147,6 +147,34 @@ try {
     }
   }
   {
+    const delays=[];
+    let now=Date.parse('2026-12-02T00:00:00Z');
+    const realTimeout=globalThis.setTimeout;
+    globalThis.setTimeout=(callback,ms,...args)=>{
+      delays.push(ms);
+      return realTimeout(callback,ms,...args);
+    };
+    try{
+      const f=fixture({},{now:()=>now,fetcher:async input=>{
+        const url=new URL(input);
+        if(url.hostname==='hn.algolia.com'){
+          now+=14_000;
+          return json({nbHits:1,hits:[{objectID:'101',story_id:100,parent_id:100}]});
+        }
+        return json(url.pathname.endsWith('/100.json')?root([101],{descendants:1}):comment(101));
+      }});
+      const newest=await invoke(f.service,'storyId=100&sort=newest');
+      assert.equal(newest.response.status,200);
+      assert.deepEqual(newest.data.comments.map(c=>c.id),[101]);
+      assert.equal(delays[0],23_000,'Newest has a bounded end-to-end deadline');
+      assert.ok(delays.includes(17_000),'slow search has its own timeout');
+      assert.ok(delays.includes(12_000),'official item calls keep their existing timeout');
+      delays.length=0;
+      await invoke(f.service);
+      assert.equal(delays[0],18_000,'ranked threads keep their original page deadline');
+    }finally{globalThis.setTimeout=realTimeout;}
+  }
+  {
     let now=Date.parse('2026-12-02T00:00:00Z');
     const items={100:root([101],{descendants:1}),101:comment(101),102:comment(102)};
     const f=fixture(items,{now:()=>now});

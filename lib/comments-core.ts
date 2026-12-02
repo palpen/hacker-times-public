@@ -11,13 +11,15 @@ import {boundedBody,sameOriginOperation} from './security';
  * Cache: 128 sanitized items, 45s TTL
  * (10s for missing items), a 5s window for manual refreshes and shared in-flight deduplication. No persistent storage,
  * credentials, writes, cross-origin allowance or server-side background refresh.
- * Newest uses one bounded HN Search request for IDs and official HN items for content.
+ * Newest gives HN Search up to 17s within a 23s page budget, and reads
+ * comment content through the same official HN item lookup limits.
  */
 export const COMMENT_LIMITS = Object.freeze({
   pageSize: 12, maxChildren: 600, maxDepth: 8, maxLookups: 22,
   concurrency: 4, globalConcurrency: 12, activePages: 6,
   itemBytes: 100_000, textLength: 20_000, tokenCount: 2_000, tokenDepth: 16,
-  requestMs: 18_000, itemMs: 12_000, cacheEntries: 128, cacheMs: 45_000, refreshCacheMs: 5_000,
+  requestMs: 18_000, itemMs: 12_000, newestRequestMs: 23_000, searchMs: 17_000,
+  cacheEntries: 128, cacheMs: 45_000, refreshCacheMs: 5_000,
   burst: 60, readsPerMinute: 180,
 });
 const HN_API = 'https://hacker-news.firebaseio.com/v0/item/';
@@ -219,14 +221,14 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
     if (allowance < 1 || upstreamActive >= COMMENT_LIMITS.globalConcurrency) throw new CommentsError('busy', 'Comments are busy. Please try again shortly.', 429);
     allowance--; upstreamActive++;
   }
-  async function upstreamJSON(url: string): Promise<unknown> {
+  async function upstreamJSON(url: string, timeoutMs: number = COMMENT_LIMITS.itemMs): Promise<unknown> {
     reserveRead();
     const controller = new AbortController();
-    const itemDeadline = Date.now() + COMMENT_LIMITS.itemMs;
+    const itemDeadline = Date.now() + timeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let response: Response | undefined;
     const expires = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); void response?.body?.cancel().catch(() => {}); reject(new CommentsError('upstream_timeout', 'Hacker News took too long to respond.')); }, COMMENT_LIMITS.itemMs);
+      timer = setTimeout(() => { controller.abort(); void response?.body?.cancel().catch(() => {}); reject(new CommentsError('upstream_timeout', 'Hacker News took too long to respond.')); }, timeoutMs);
     });
     try {
       return await Promise.race([(async () => {
@@ -255,7 +257,7 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
       attributesToRetrieve: 'objectID,story_id,parent_id',
       attributesToHighlight: '[]',
     }).toString();
-    const result = await upstreamJSON(url.href) as { hits?: unknown; nbHits?: unknown } | null;
+    const result = await upstreamJSON(url.href, COMMENT_LIMITS.searchMs) as { hits?: unknown; nbHits?: unknown } | null;
     if (!result || !Array.isArray(result.hits) || result.hits.length > COMMENT_LIMITS.pageSize ||
         typeof result.nbHits !== 'number' || !Number.isSafeInteger(result.nbHits) || result.nbHits < 0 ||
         (result.hits.length > 0 && result.nbHits < offset + result.hits.length)) {
@@ -299,7 +301,8 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
       const parsed = query(request); storyId = parsed.storyId;
       if (activePages >= COMMENT_LIMITS.activePages) throw new CommentsError('busy', 'Comments are busy. Please try again shortly.', 429);
       activePages++; admitted = true;
-      const deadline = now() + COMMENT_LIMITS.requestMs;
+      const requestMs = parsed.newest ? COMMENT_LIMITS.newestRequestMs : COMMENT_LIMITS.requestMs;
+      const deadline = now() + requestMs;
       const checked = new Map<number, Promise<SafeItem | null>>();
       function checkTime() { if (stopped || now() >= deadline) throw new CommentsError('request_timeout', 'Comments took too long to load. Please try again.'); }
       const load = (id: number) => {
@@ -367,7 +370,7 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
           fetchedAt: new Date(sampledAt).toISOString(), hnUrl: hnLink(root.id),
         };
       };
-      const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => { stopped = true; reject(new CommentsError('request_timeout', 'Comments took too long to load. Please try again.')); }, COMMENT_LIMITS.requestMs); });
+      const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => { stopped = true; reject(new CommentsError('request_timeout', 'Comments took too long to load. Please try again.')); }, requestMs); });
       return send(await Promise.race([work(), expired]));
     } catch (error) {
       const failure = error instanceof CommentsError ? error : new CommentsError('unavailable', 'Comments are temporarily unavailable.');
