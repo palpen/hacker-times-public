@@ -5,7 +5,7 @@ import {cloudflareNode} from './fixtures/cloudflare-node.mjs';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {pathToFileURL} from 'node:url';import {build} from 'esbuild';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ht-production-'));
 const entry=path.join(dir,'entry.ts'),out=path.join(dir,'entry.mjs');
-fs.writeFileSync(entry,`export {processImage} from '${process.cwd()}/lib/production/image-runner';export {imageReviewKey,imageUrl,hashImage,encodeImage,IMAGE_POLICY} from '${process.cwd()}/lib/production/images';export {importArchive} from '${process.cwd()}/lib/production/archive-import';export {readBlob,writeBlob} from '${process.cwd()}/lib/production/storage';export {CollectionError} from '${process.cwd()}/lib/collection-error';export {observeRun,runLogEvent} from '${process.cwd()}/lib/production/run-log';export {Newsroom} from '${process.cwd()}/lib/production/newsroom';export {pinSnapshot,chooseLead} from '${process.cwd()}/lib/production/selection';export {digest} from '${process.cwd()}/lib/production/storage';export {selectUnifiedMonthlyStories,unifiedSectionPolicyVersion,unifiedSectionPolicyConfig} from '${process.cwd()}/lib/policy';export {default as worker} from '${process.cwd()}/worker/production';export {collectSource} from '${process.cwd()}/lib/production/collect';export {EDITORIAL_REQUEST_POLICY} from '${process.cwd()}/lib/production/editorial-model';export {summarize,runEdition,collect as collectMetadata} from '${process.cwd()}/lib/production/runner';`);
+fs.writeFileSync(entry,`export {processImage} from '${process.cwd()}/lib/production/image-runner';export {imageReviewKey,imageUrl,hashImage,encodeImage,IMAGE_POLICY} from '${process.cwd()}/lib/production/images';export {importArchive} from '${process.cwd()}/lib/production/archive-import';export {readBlob,writeBlob} from '${process.cwd()}/lib/production/storage';export {CollectionError} from '${process.cwd()}/lib/collection-error';export {observeRun,runLogEvent,articleLogEvent} from '${process.cwd()}/lib/production/run-log';export {Newsroom} from '${process.cwd()}/lib/production/newsroom';export {pinSnapshot,chooseLead} from '${process.cwd()}/lib/production/selection';export {digest} from '${process.cwd()}/lib/production/storage';export {selectUnifiedMonthlyStories,unifiedSectionPolicyVersion,unifiedSectionPolicyConfig} from '${process.cwd()}/lib/policy';export {default as worker} from '${process.cwd()}/worker/production';export {collectSource} from '${process.cwd()}/lib/production/collect';export {EDITORIAL_REQUEST_POLICY} from '${process.cwd()}/lib/production/editorial-model';export {summarize,runEdition,collect as collectMetadata} from '${process.cwd()}/lib/production/runner';`);
 const built=await build({entryPoints:[entry],outfile:out,bundle:true,platform:'node',format:'esm',metafile:true,plugins:[cloudflareNode]});
 assert.ok(!Object.keys(built.metafile.inputs).some(x=>x.endsWith('lib/production/auth.ts')),'removed auth module must not enter production bundle');
 assert.ok(!Object.keys(built.metafile.inputs).some(x=>/data\/|lib\/(publication|editor|editorial-staging|lead-state)\.ts/.test(x)),'independent backend must not bundle old data/managed writer');
@@ -586,7 +586,7 @@ test('automatic publisher uses the exact feed entry and pins provenance across r
  const selected=f.selectedStories[0],args={generatedAt:f.generatedAt,id:selected.id};
  env.NEWSROOM={idFromName:x=>x,get:()=>({fetch:req=>s.newsroom.fetch(req)})};
  const evidence='The fictional archive now groups paper by color to speed up filing.';
- const old=globalThis.fetch;let modelCalls=0,feedCalls=0;
+ const old=globalThis.fetch,oldInfo=console.info,logs=[];let modelCalls=0,feedCalls=0;
  try{
   globalThis.fetch=async(url,opts)=>{
    if(url===selected.url)return new Response('<head><link rel="alternate" type="application/rss+xml" href="/news.rss"></head><main><h1>Archive</h1></main>',{headers:{'content-type':'text/html'}});
@@ -599,12 +599,14 @@ test('automatic publisher uses the exact feed entry and pins provenance across r
    assert.deepEqual(input,{originalTitle:selected.title,evidenceKind:'publisher_feed',sourceText:evidence});
    return Response.json({status:'completed',usage:{input_tokens:50,output_tokens:30,total_tokens:80},output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:JSON.stringify({headline:selected.title,summary:evidence,shortSummary:evidence,summarySource:'publisher_feed'})}]}]});
   };
+  console.info=line=>logs.push(JSON.parse(line));
   await api.summarize(env,args);await api.summarize(env,args);
+  assert.deepEqual(logs,[{event:'hacker_times.article_summary',outcome:'recovered',generatedAt:f.generatedAt,storyId:selected.id,sourceStatus:'insufficient_source_text',recovery:'publisher_feed'}]);
   const record=await s.storage.get('stage/'+f.generatedAt+'/'+selected.id),source=await s.call('get-source',args);
   assert.equal(record.story.summarySource,'publisher_feed');assert.equal(record.story.url,selected.url);
   assert.equal(source.status,'insufficient_source_text');assert.equal(source.feedUrl,'https://fictional.example/news.rss');
   assert.equal(record.sourceFingerprint,source.fingerprint);assert.equal(feedCalls,1);assert.equal(modelCalls,1);
- }finally{globalThis.fetch=old;}
+ }finally{globalThis.fetch=old;console.info=oldInfo;}
 });
 
 test('published tutorial copy survives a later failed fetch without a paid call or stale metrics',async()=>{
@@ -1152,4 +1154,13 @@ test('official discovery distinguishes a self-post from a rejected external link
   assert.equal(rejected.url,'https://news.ycombinator.com/item?id='+ids[1]);
   assert.deepEqual(modelInputs.map(input=>input.evidenceKind),['hn_post']);
  }finally{globalThis.fetch=originalFetch;}
+});
+
+test('article diagnostics classify separate phases and never include raw source URLs or payloads',()=>{
+ const row={id:101,generatedAt:'2026-12-01T13:00:27.022Z',status:'unavailable_http_403',kind:'publisher_feed',url:'private-url',description:'private-text',error:'private-error'};
+ assert.deepEqual(api.articleLogEvent('recovered',row),{event:'hacker_times.article_summary',outcome:'recovered',generatedAt:row.generatedAt,storyId:101,sourceStatus:'unavailable_http_403',recovery:'publisher_feed'});
+ assert.equal(api.articleLogEvent('insufficient_source',{...row,status:'private-status'}).sourceStatus,null);
+ assert.equal(api.articleLogEvent('editorial_error',{...row,kind:'article',status:'fetched'}).sourceStatus,'fetched');
+ assert.equal(api.articleLogEvent('stage_error',{...row,kind:'article',htmlRedirect:true}).recovery,'html_refresh');
+ assert.doesNotMatch(JSON.stringify(api.articleLogEvent('recovery_error',row)),/private-/);
 });

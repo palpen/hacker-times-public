@@ -27,3 +27,18 @@ export async function observeRun(trigger:Trigger,operation:()=>Promise<unknown>,
  }
  write(JSON.stringify(runLogEvent(trigger,result)));
 }
+
+type ArticleOutcome='insufficient_source'|'editorial_unresolved'|'source_error'|'editorial_error'|'recovery_error'|'stage_error'|'recovered';
+const knownSourceStatus=new Set([
+ 'fetched','hn_self_post','source_unavailable','insufficient_source_text','temporarily_rate_limited',
+ 'fetch_timeout','fetch_network_error','fetch_request_limit','fetch_body_timeout','fetch_body_error',
+ 'fetch_body_too_large','fetch_url_rejected','fetch_redirect_missing','fetch_redirect_limit',
+ 'fetch_processing_failed','fetch_decode_failed','non_html','invalid_pdf','pdf_extraction_failed','pdf_no_extractable_text',
+]);
+/** Emit only fixed codes and numeric identifiers; never URL, source text or provider payload. */
+export function articleLogEvent(outcome:ArticleOutcome,value:unknown){
+ const row=record(value),status=typeof row.status==='string'?row.status:'';
+ return {event:'hacker_times.article_summary',outcome,generatedAt:timestamp(row.generatedAt),storyId:count(row.id),
+  sourceStatus:knownSourceStatus.has(status)||/^unavailable_http_[45][0-9]{2}$/.test(status)?status:null,
+  recovery:row.kind==='publisher_feed'?'publisher_feed':row.kind==='archived_summary'?'archived_summary':row.htmlRedirect===true?'html_refresh':null};
+}

@@ -8,6 +8,7 @@ import {editorialRequestKey,unresolvedEditorialStatus} from './editorial-checkpo
 import {MAX_SNAPSHOT_AGE_MS} from './selection';
 import {isProviderOverload,generateEditorialCopy,reviewEditorialDraft,publisherFor,EditorialModelError,MAX_EDITORIAL_ATTEMPTS,MAX_RESERVED_INPUT_TOKENS} from './editorial-model';
 import {collectSnapshot,collectSource} from './collect';
+import {articleLogEvent} from './run-log';
 import {processImage,type ImagePlan} from './image-runner';
 import type {ProductionEnv,Root,Snapshot,Publication,Source} from './types';
 class EditorialRetryError extends RequestError {constructor(readonly delayMs=1_000){super('Editorial generation has a bounded accounted retry available',503);}}
@@ -107,30 +108,44 @@ async function writeCopy(env:RunEnv,source:Source,selected:Candidate){
  return result;
 }
 export async function summarize(env:RunEnv,args:Record<string,unknown>){
- const initial=await sourceFor(env,args.generatedAt,args.id);
- let {source}=initial;
- const selected=initial.snapshot.selectedStories.find(x=>x.id===source.id)!;
- const status=await call(env,'status',{generatedAt:source.generatedAt}) as {articles:{id:number;revision:number}[]};
- const staged=status.articles.find(x=>x.id===selected.id);if(staged)return {id:selected.id,revision:staged.revision,unchanged:true};
- let result=await writeCopy(env,source,selected);
- // Only an explicit insufficient-evidence outcome reaches recovery. Provider,
- // safety, budget and transport failures retain their original workflow.
- if(result.story.summarySource==='unavailable'&&source.kind!=='hn_post'&&source.kind!=='publisher_feed'&&
-    !['unavailable_http_404','unavailable_http_410','fetch_url_rejected'].includes(source.status)&&result.story.articleStatus!==unresolvedEditorialStatus){
-  const pin={generatedAt:source.generatedAt,id:source.id,sourceFingerprint:source.fingerprint};
-  let recovered:Source|null=null;
-  if(source.kind==='unavailable'&&canReuseArchive(selected))recovered=await call(env,'recover-archive',pin) as Source|null;
-  if(!recovered){
-   const feed=await recoverFromFeed(selected.url,source.generatedAt,source.feedUrl);
-   if(feed)recovered=await call(env,'recover-feed',{...pin,...feed}) as Source;
+ let source:Source|undefined;
+ let phase:'source_error'|'editorial_error'|'recovery_error'|'stage_error'='source_error';
+ const log=(outcome:Parameters<typeof articleLogEvent>[0],details:unknown)=>console.info(JSON.stringify(articleLogEvent(outcome,details)));
+ try{
+  const initial=await sourceFor(env,args.generatedAt,args.id);
+  source=initial.source;
+  phase='editorial_error';
+  const selected=initial.snapshot.selectedStories.find(x=>x.id===initial.source.id)!;
+  const status=await call(env,'status',{generatedAt:source.generatedAt}) as {articles:{id:number;revision:number}[]};
+  const staged=status.articles.find(x=>x.id===selected.id);if(staged)return {id:selected.id,revision:staged.revision,unchanged:true};
+  let result=await writeCopy(env,source,selected);
+  // Only an explicit insufficient-evidence outcome reaches recovery. Provider,
+  // safety, budget and transport failures retain their original workflow.
+  if(result.story.summarySource==='unavailable'&&source.kind!=='hn_post'&&source.kind!=='publisher_feed'&&
+     !['unavailable_http_404','unavailable_http_410','fetch_url_rejected'].includes(source.status)&&result.story.articleStatus!==unresolvedEditorialStatus){
+   phase='recovery_error';
+   const pin={generatedAt:source.generatedAt,id:source.id,sourceFingerprint:source.fingerprint};
+   let recovered:Source|null=null;
+   if(source.kind==='unavailable'&&canReuseArchive(selected))recovered=await call(env,'recover-archive',pin) as Source|null;
+   if(!recovered){
+    const feed=await recoverFromFeed(selected.url,source.generatedAt,source.feedUrl);
+    if(feed)recovered=await call(env,'recover-feed',{...pin,...feed}) as Source;
+   }
+   if(recovered){source=recovered;phase='editorial_error';result=await writeCopy(env,source,selected);}
   }
-  if(recovered){source=recovered;result=await writeCopy(env,source,selected);}
+  // The Sites newspaper uses concise decks. Reuse the fully authored compact
+  // sentence rather than clipping the long summary or making another API call.
+  // Publisher identity comes from this pinned source, including cached copy.
+  const story={...result.story,publisher:publisherFor(selected,source),summary:result.story.shortSummary??result.story.summary};
+  phase='stage_error';
+  const receipt=await call(env,'stage',{generatedAt:source.generatedAt,story,sourceFingerprint:source.fingerprint});
+  if(!story.summary)log(story.articleStatus===unresolvedEditorialStatus?'editorial_unresolved':'insufficient_source',source);
+  else if(source.htmlRedirect||source.kind==='publisher_feed'||source.kind==='archived_summary')log('recovered',source);
+  return receipt;
+ }catch(error){
+  log(phase,source??args);
+  throw error;
  }
- // The Sites newspaper uses concise decks. Reuse the fully authored compact
- // sentence rather than clipping the long summary or making another API call.
- // Publisher identity comes from this pinned source, including cached copy.
- const story={...result.story,publisher:publisherFor(selected,source),summary:result.story.shortSummary??result.story.summary};
- return call(env,'stage',{generatedAt:source.generatedAt,story,sourceFingerprint:source.fingerprint});
 }
 // Hard article count plus a soft deadline leave ample room below cron's wall limit.
 // A source request can take 40s and a model request 25s; no new article after 90s.

@@ -8,8 +8,8 @@ import {build} from 'esbuild';
 
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'ht-article-source-'));
 const output=path.join(directory,'source.mjs');
-await build({stdin:{contents:`export {ArchiveCopies} from './lib/production/archived-copy';export {writeBlob} from './lib/production/storage';export {readPublisherFeed,matchPublisherFeed,publisherFeedUrl} from './lib/production/publisher-feed';export {safeFetch,article,MAX_ARTICLE_HTML_BYTES} from './lib/reporting';export {collectionFailure} from './lib/collection-error';export {collectSource} from './lib/production/collect';export {generateEditorialCopy} from './lib/production/editorial-model';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',outfile:output});
-const {ArchiveCopies,writeBlob,readPublisherFeed,matchPublisherFeed,publisherFeedUrl,safeFetch,article,MAX_ARTICLE_HTML_BYTES,collectSource,generateEditorialCopy,collectionFailure}=await import(pathToFileURL(output));
+await build({stdin:{contents:`export {ArchiveCopies} from './lib/production/archived-copy';export {writeBlob} from './lib/production/storage';export {readPublisherFeed,matchPublisherFeed,publisherFeedUrl,recoverFromFeed} from './lib/production/publisher-feed';export {safeFetch,article,MAX_ARTICLE_HTML_BYTES} from './lib/reporting';export {collectionFailure} from './lib/collection-error';export {collectSource} from './lib/production/collect';export {generateEditorialCopy} from './lib/production/editorial-model';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',outfile:output});
+const {ArchiveCopies,writeBlob,readPublisherFeed,matchPublisherFeed,publisherFeedUrl,recoverFromFeed,safeFetch,article,MAX_ARTICLE_HTML_BYTES,collectSource,generateEditorialCopy,collectionFailure}=await import(pathToFileURL(output));
 const originalFetch=globalThis.fetch;
 test.after(()=>{globalThis.fetch=originalFetch;fs.rmSync(directory,{recursive:true,force:true});});
 const url='https://fictional.example/story';
@@ -220,5 +220,71 @@ test('archive reuse expires at the original verification time and requires match
  assert.equal(await index.find(store,root,candidate,'2026-11-16T12:01:00.000Z'),undefined);
  for(const change of [{url:candidate.url+'-other'},{title:'Understanding a different project'},{title:'Understanding today’s outage'}]){
   assert.equal(await index.find(store,root,{...candidate,...change},'2026-11-16T11:59:00.000Z'),undefined);
+ }
+});
+
+test('benchmark: registered publisher feeds recover only the exact Synth Anatomy and Netflix articles',async()=>{
+ const at='2026-12-01T13:00:27.022Z';
+ const synth='https://synthanatomy.com/2026/11/behringer-shuts-down-its-german-development-center-after-37-years.html';
+ const netflix='https://netflixtechblog.com/how-netflix-turns-low-fidelity-media-into-production-grade-hdr-with-glownet-a13b8b1ae8da';
+ const tag='source=rss----2615bd06b42e---4';
+ const rss=(link,text=prose)=>'<rss><channel><item><link>'+link+'</link><pubDate>Mon, 30 Nov 2026 12:00:00 GMT</pubDate><description>'+text+'</description></item></channel></rss>';
+ const urls=[];
+ globalThis.fetch=async(url,opts)=>{
+  urls.push(url);assert.equal(opts.redirect,'manual');
+  if(url==='https://synthanatomy.com/feed/')return new Response(null,{status:301,headers:{location:'/feed'}});
+  if(url==='https://synthanatomy.com/feed')return new Response(rss(synth));
+  if(url==='https://netflixtechblog.com/feed')return new Response(rss(netflix+'?'+tag));
+  assert.fail('Unregistered feeds must not be fetched');
+ };
+ assert.deepEqual(await recoverFromFeed(synth,at),{feedUrl:'https://synthanatomy.com/feed/',description:prose});
+ assert.deepEqual(await recoverFromFeed(netflix,at),{feedUrl:'https://netflixtechblog.com/feed',description:prose});
+ assert.equal(await recoverFromFeed(netflix+'-other',at),undefined);
+ for(const link of [netflix+'?source=another-article',netflix+'?'+tag+'&amp;source=other','https://other.example/article?'+tag]){
+  assert.equal(matchPublisherFeed(readPublisherFeed(rss(link)),link.split('?')[0],at),undefined);
+ }
+ assert.equal(matchPublisherFeed(readPublisherFeed(rss(netflix+'?'+tag,'Log in to read this exclusive technology article.')),netflix,at),undefined);
+ assert.deepEqual(urls,['https://synthanatomy.com/feed/','https://synthanatomy.com/feed','https://netflixtechblog.com/feed']);
+});
+
+test('benchmark: the transistor chart follows a single immediate HTML refresh while retaining the selected link',async()=>{
+ const from='https://piyh.github.io/transistor-history-vs-flagship-devices/';
+ const target='https://piyh.github.io/cumulative-transistors-vs-personal-devices/';
+ const candidate={...selected,url:from};
+ const calls=[];
+ globalThis.fetch=async request=>{
+  calls.push(request);
+  if(request===from)return htmlResponse('<head><meta http-equiv="refresh" content="0; url='+target+'"><title>Redirecting</title></head><body><p>Moved.</p></body>');
+  assert.equal(request,target);
+  return htmlResponse('<article>'+prose+'</article>');
+ };
+ const source=await collectSource({...snapshot,selectedStories:[candidate]},candidate.id);
+ assert.equal(source.url,from);assert.equal(source.excerpt,prose);assert.equal(source.status,'fetched');assert.equal(source.htmlRedirect,true);
+ assert.deepEqual(calls,[from,target]);
+});
+
+test('HTML refresh ignores cross-origin, credentials, body, scripts, templates, delayed or conflicting targets',async()=>{
+ const meta=content=>'<meta http-equiv="refresh" content="'+content+'">';
+ for(const html of [
+  '<head>'+meta('0;url=https://other.example/story')+'</head>',
+  '<head>'+meta('0;url=https://user:pass@fictional.example/next')+'</head>',
+  '<head>'+meta('0;url=http://127.0.0.1/private')+'</head>',
+  '<head>'+meta('0;url=/story#same')+'</head>',
+  '<head>'+meta('5;url=/next')+'</head>',
+  '<head>'+meta('0;url=/next')+meta('0;url=/other')+'</head>',
+  '<head><template>'+meta('0;url=/next')+'</template></head>',
+  '<head><script>location.replace("/next")</script></head>',
+  '<body>'+meta('0;url=/next')+'</body>',
+  '<head>'+meta('0;url=/next')+'</head><article>'+prose+'</article>',
+ ]){
+  let calls=0;globalThis.fetch=async request=>{calls++;assert.equal(request,url);return htmlResponse(html);};
+  assert.equal((await article(url)).htmlRedirect,undefined);assert.equal(calls,1);
+ }
+ for(const second of [
+  ()=>new Response(null,{status:302,headers:{location:'https://else.example/'}}),
+  ()=>htmlResponse('<head>'+meta('0;url=/third')+'</head>'),
+ ]){
+  const calls=[];globalThis.fetch=async request=>{calls.push(request);return request===url?htmlResponse('<head>'+meta('0;url=/second')+'</head>'):second();};
+  assert.equal((await article(url)).htmlRedirect,undefined);assert.deepEqual(calls,[url,'https://fictional.example/second']);
  }
 });
