@@ -9,18 +9,20 @@ import {boundedBody,sameOriginOperation} from './security';
  * an entire page has an 18s deadline, including publication lookup/ancestry.
  * Any transient item timeout fails the page for retry, never a false empty page.
  * Cache: 128 sanitized items, 45s TTL
- * (10s for missing items), shared in-flight deduplication. No persistent storage,
- * credentials, writes, cross-origin allowance, polling or background refresh.
+ * (10s for missing items), a 5s window for manual refreshes and shared in-flight deduplication. No persistent storage,
+ * credentials, writes, cross-origin allowance or server-side background refresh.
+ * Newest uses one bounded HN Search request for IDs and official HN items for content.
  */
 export const COMMENT_LIMITS = Object.freeze({
   pageSize: 12, maxChildren: 600, maxDepth: 8, maxLookups: 22,
   concurrency: 4, globalConcurrency: 12, activePages: 6,
   itemBytes: 100_000, textLength: 20_000, tokenCount: 2_000, tokenDepth: 16,
-  requestMs: 18_000, itemMs: 12_000, cacheEntries: 128, cacheMs: 45_000,
+  requestMs: 18_000, itemMs: 12_000, cacheEntries: 128, cacheMs: 45_000, refreshCacheMs: 5_000,
   burst: 60, readsPerMinute: 180,
 });
 const HN_API = 'https://hacker-news.firebaseio.com/v0/item/';
 const HN_WEB = 'https://news.ycombinator.com/';
+const HN_SEARCH = 'https://hn.algolia.com/api/v1/search_by_date';
 const responseHeaders = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
@@ -176,7 +178,7 @@ function normalizeItem(value: unknown, id: number, sampledAt: number): SafeItem 
 function query(request: Request) {
   if (request.url.length > 2_048) throw new CommentsError('invalid_query', 'Comments query is too long.', 400);
   const params = new URL(request.url).searchParams;
-  for (const key of params.keys()) if (!['storyId', 'parentId', 'offset', 'date', 'version', 'developingStory', 'countOnly'].includes(key) || params.getAll(key).length !== 1) throw new CommentsError('invalid_query', 'Invalid comments query.', 400);
+  for (const key of params.keys()) if (!['storyId', 'parentId', 'offset', 'date', 'version', 'developingStory', 'countOnly', 'sort', 'refresh'].includes(key) || params.getAll(key).length !== 1) throw new CommentsError('invalid_query', 'Invalid comments query.', 400);
   const id = (value: string | null) => {
     if (!value || !/^[1-9][0-9]{0,15}$/.test(value) || !positiveId(Number(value))) throw new CommentsError('invalid_query', 'A valid story or parent ID is required.', 400);
     return Number(value);
@@ -195,7 +197,11 @@ function query(request: Request) {
   if(developingStory!==null&&(!/^s-[a-f0-9]{20}$/.test(developingStory)||date!==null||version!==null))throw new CommentsError('invalid_query','Invalid developing story.',400);
   const countOnly=params.get('countOnly');
   if(countOnly!==null&&(countOnly!=='1'||params.has('parentId')||params.has('offset')))throw new CommentsError('invalid_query','Invalid count query.',400);
-  return { storyId, parentId, offset, date, version, developingStory, countOnly:countOnly==='1' };
+  const sort = params.get('sort');
+  if (sort !== null && (sort !== 'newest' || countOnly !== null || params.has('parentId'))) throw new CommentsError('invalid_query', 'Invalid comment order.', 400);
+  const refresh = params.get('refresh');
+  if (refresh !== null && (refresh !== '1' || countOnly !== null)) throw new CommentsError('invalid_query', 'Invalid comment refresh.', 400);
+  return { storyId, parentId, offset, date, version, developingStory, countOnly:countOnly==='1', newest:sort==='newest', refresh:refresh==='1' };
 }
 // Dependency injection is only for local tests; no request/env flag changes the
 // upstream host, limits or policy. Cache entries contain only sanitized HN data.
@@ -203,7 +209,7 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
   const fetcher = dependencies.fetcher ?? fetch;
   const now = dependencies.now ?? Date.now;
   const readEdition = dependencies.readEdition;
-  const cache = new Map<number, { item: SafeItem | null; until: number }>();
+  const cache = new Map<number, { item: SafeItem | null; until: number; sampledAt: number }>();
   const pending = new Map<number, Promise<SafeItem | null>>();
   let activePages = 0, upstreamActive = 0, allowance: number = COMMENT_LIMITS.burst, replenishedAt = now();
   function reserveRead() {
@@ -213,7 +219,7 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
     if (allowance < 1 || upstreamActive >= COMMENT_LIMITS.globalConcurrency) throw new CommentsError('busy', 'Comments are busy. Please try again shortly.', 429);
     allowance--; upstreamActive++;
   }
-  async function upstream(id: number): Promise<SafeItem | null> {
+  async function upstreamJSON(url: string): Promise<unknown> {
     reserveRead();
     const controller = new AbortController();
     const itemDeadline = Date.now() + COMMENT_LIMITS.itemMs;
@@ -224,13 +230,13 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
     });
     try {
       return await Promise.race([(async () => {
-        response = await fetcher(`${HN_API}${id}.json`, {
+        response = await fetcher(url, {
           method: 'GET', redirect: 'manual', credentials: 'omit',
           headers: { Accept: 'application/json' }, signal: controller.signal,
         });
         if (!response.ok || response.redirected || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) throw new CommentsError('upstream_unavailable', 'Hacker News comments are temporarily unavailable.');
         const body = await boundedBody(response, COMMENT_LIMITS.itemBytes, Math.max(1, itemDeadline - Date.now()));
-        return normalizeItem(JSON.parse(body), id, now());
+        return JSON.parse(body) as unknown;
       })(), expires]);
     } catch (error) {
       if (error instanceof CommentsError) throw error;
@@ -240,14 +246,42 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
       void response?.body?.cancel().catch(() => {});
     }
   }
-  async function item(id: number): Promise<SafeItem | null> {
+  async function newestPage(storyId: number, offset: number) {
+    const url = new URL(HN_SEARCH);
+    url.search = new URLSearchParams({
+      tags: 'comment,story_' + storyId,
+      hitsPerPage: String(COMMENT_LIMITS.pageSize),
+      page: String(offset / COMMENT_LIMITS.pageSize),
+      attributesToRetrieve: 'objectID,story_id,parent_id',
+      attributesToHighlight: '[]',
+    }).toString();
+    const result = await upstreamJSON(url.href) as { hits?: unknown; nbHits?: unknown } | null;
+    if (!result || !Array.isArray(result.hits) || result.hits.length > COMMENT_LIMITS.pageSize ||
+        typeof result.nbHits !== 'number' || !Number.isSafeInteger(result.nbHits) || result.nbHits < 0 ||
+        (result.hits.length > 0 && result.nbHits < offset + result.hits.length)) {
+      throw new CommentsError('upstream_invalid', 'Hacker News Search returned an invalid page.');
+    }
+    const ids = new Map<number, number>();
+    for (const hit of result.hits) {
+      // Search identifies the story and parent. The official item must still
+      // be a comment with the same parent before its content can be displayed.
+      const id = typeof hit?.objectID === 'string' && /^[1-9][0-9]{0,15}$/.test(hit.objectID) ? Number(hit.objectID) : null;
+      if (!positiveId(id) || id === storyId || hit.story_id !== storyId || !positiveId(hit.parent_id) ||
+          hit.parent_id === id || ids.has(id)) continue;
+      ids.set(id, hit.parent_id);
+    }
+    return { entries: [...ids], total: result.nbHits, returned: result.hits.length };
+  }
+  async function item(id: number, refresh: boolean): Promise<SafeItem | null> {
     const cached = cache.get(id);
-    if (cached && cached.until > now()) { cache.delete(id); cache.set(id, cached); return cached.item; }
+    const stamp = now();
+    if (cached && cached.until > stamp && (!refresh || stamp - cached.sampledAt < COMMENT_LIMITS.refreshCacheMs)) { cache.delete(id); cache.set(id, cached); return cached.item; }
     cache.delete(id);
     const existing = pending.get(id);
     if (existing) return existing;
-    const read = upstream(id).then(result => {
-      cache.set(id, { item: result, until: now() + (result ? COMMENT_LIMITS.cacheMs : 10_000) });
+    const read = upstreamJSON(`${HN_API}${id}.json`).then(value => {
+      const sampledAt = now(), result = normalizeItem(value, id, sampledAt);
+      cache.set(id, { item: result, sampledAt, until: sampledAt + (result ? COMMENT_LIMITS.cacheMs : 10_000) });
       while (cache.size > COMMENT_LIMITS.cacheEntries) cache.delete(cache.keys().next().value!);
       return result;
     }).finally(() => { pending.delete(id); });
@@ -272,7 +306,7 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
         checkTime();
         const existing = checked.get(id); if (existing) return existing;
         if (checked.size >= COMMENT_LIMITS.maxLookups) throw new CommentsError('request_limit', 'This discussion is too large to load here.');
-        const result = item(id); checked.set(id, result); return result;
+        const result = item(id, parsed.refresh); checked.set(id, result); return result;
       };
       const work = async (): Promise<CommentsPage|DiscussionCount> => {
         const edition = parsed.developingStory ? await dependencies.readDevelopingStory?.(request, env, parsed.developingStory) : await readEdition(request, env, parsed.date, parsed.version); checkTime();
@@ -298,29 +332,38 @@ export function createCommentsService(dependencies: Partial<Dependencies> & Pick
             currentId = current.parent;
           }
         }
-        if (parsed.offset > 0 && parsed.offset >= parent.kids.length) throw new CommentsError('invalid_page', 'This comments page is no longer available. Reload the discussion.', 400);
-        const ids = parent.kids.slice(parsed.offset, parsed.offset + COMMENT_LIMITS.pageSize);
-        const comments: ReaderComment[] = new Array(ids.length);
+        const rankedIds = parent.kids.slice(parsed.offset, parsed.offset + COMMENT_LIMITS.pageSize);
+        if (!parsed.newest && parsed.offset > 0 && !rankedIds.length) throw new CommentsError('invalid_page', 'This comments page is no longer available. Reload the discussion.', 400);
+        const selected = parsed.newest ? await newestPage(root.id, parsed.offset) : {
+          entries: rankedIds.map(id => [id, parent.id]), total: parent.childCount, returned: rankedIds.length,
+        };
+        checkTime();
+        if (parsed.offset > 0 && parsed.offset >= selected.total) throw new CommentsError('invalid_page', 'This comments page is no longer available. Reload the discussion.', 400);
+        const comments: ReaderComment[] = new Array(selected.entries.length);
         let cursor = 0, sampledAt = Math.min(root.sampledAt, parent.sampledAt);
-        await Promise.all(Array.from({ length: Math.min(COMMENT_LIMITS.concurrency, ids.length) }, async () => {
-          while (cursor < ids.length) {
-            checkTime(); const index = cursor++, id = ids[index];
+        await Promise.all(Array.from({ length: Math.min(COMMENT_LIMITS.concurrency, selected.entries.length) }, async () => {
+          while (cursor < selected.entries.length) {
+            checkTime(); const index = cursor++, [id, expectedParent] = selected.entries[index];
             const child = await load(id); checkTime();
             if (child) sampledAt = Math.min(sampledAt, child.sampledAt);
-            const available = !!child && child.type === 'comment' && child.parent === parent.id && id !== parent.id && id !== root.id;
+            const available = !!child && child.type === 'comment' && child.parent === expectedParent && id !== expectedParent && id !== root.id;
             comments[index] = {
-              id, parentId: parent.id, by: available ? child.by : null, time: available ? child.time : null,
+              id, parentId: expectedParent, by: available ? child.by : null, time: available ? child.time : null,
               deleted: available && child.deleted, dead: available && child.dead, unavailable: !available,
               content: available ? child.content : [], contentTruncated: available && child.contentTruncated,
               replyCount: available ? child.childCount : 0,
-              repliesAvailable: available && child.childCount > 0 && depth + 1 < COMMENT_LIMITS.maxDepth,
+              repliesAvailable: !parsed.newest && available && child.childCount > 0 && depth + 1 < COMMENT_LIMITS.maxDepth,
             };
           }
         }));
-        const next = parsed.offset + ids.length;
+        const next = parsed.offset + COMMENT_LIMITS.pageSize;
+        const partial = comments.some(comment => comment.unavailable) || selected.entries.length < selected.returned;
+        const visible = parsed.newest ? comments.filter(comment => !comment.unavailable && !comment.dead && !comment.deleted) : comments;
         return {
-          ...discussionCount, parentId: parent.id, depth, comments,
-          page: { offset: parsed.offset, limit: COMMENT_LIMITS.pageSize, total: parent.childCount, nextOffset: next < parent.kids.length ? next : null, truncated: parent.childCount > COMMENT_LIMITS.maxChildren, partial: comments.some(comment => comment.unavailable) },
+          ...discussionCount, parentId: parent.id, depth, comments: visible,
+          page: { offset: parsed.offset, limit: COMMENT_LIMITS.pageSize, total: selected.total,
+            nextOffset: selected.returned > 0 && next < Math.min(selected.total, COMMENT_LIMITS.maxChildren) ? next : null,
+            truncated: selected.total > COMMENT_LIMITS.maxChildren, partial },
           fetchedAt: new Date(sampledAt).toISOString(), hnUrl: hnLink(root.id),
         };
       };

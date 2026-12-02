@@ -12,21 +12,24 @@ try{
   set className(value){this._classes=new Set(value.split(' ').filter(Boolean));}get className(){return [...this._classes].join(' ');}
   set textContent(value){this._text=String(value);this.children=[];}get textContent(){return this._text+this.children.map(child=>child.textContent).join('');}
   get isConnected(){return this===document.body||!!this.parentElement?.isConnected;}
-  appendChild(child){child.parentElement=this;this.children.push(child);return child;}
+  appendChild(child){return this.insertBefore(child,null);}
+  insertBefore(child,before){if(child===before)return child;child.remove();child.parentElement=this;const index=before?this.children.indexOf(before):this.children.length;this.children.splice(index,0,child);return child;}
+  get firstElementChild(){return this.children[0]??null;}
   remove(){if(this.parentElement){this.parentElement.children=this.parentElement.children.filter(node=>node!==this);this.parentElement=null;}}
   replaceChildren(...children){this.children.forEach(child=>child.parentElement=null);this.children=[];this._text='';children.forEach(child=>this.appendChild(child));}
-  setAttribute(name,value){this.attrs[name]=String(value);}getAttribute(name){return this.attrs[name];}
+  setAttribute(name,value){this.attrs[name]=String(value);}getAttribute(name){return this.attrs[name];}removeAttribute(name){delete this.attrs[name];}
   addEventListener(name,handler){(this.listeners[name]??=[]).push(handler);}
   dispatch(name,extra={}){const event={target:this,preventDefault(){this.defaultPrevented=true;},defaultPrevented:false,...extra};for(const handler of this.listeners[name]||[])handler(event);return event;}
   focus(options){document.activeElement=this;this.focusOptions=options;}
   closest(selector){if(selector==='[hidden]')return this.hidden?this:this.parentElement?.closest(selector)||null;return null;}
   showModal(){this.open=true;this.showCount=(this.showCount||0)+1;}
   close(){this.open=false;}
-  querySelectorAll(){return all(this).filter(node=>node!==this&&(['A','BUTTON','INPUT','SELECT','TEXTAREA'].includes(node.tagName)||node.tabIndex>=0));}
+  querySelectorAll(selector){if(selector==='.comment-node')return all(this).filter(node=>node.classList.contains('comment-node'));return all(this).filter(node=>node!==this&&(['A','BUTTON','INPUT','SELECT','TEXTAREA'].includes(node.tagName)||node.tabIndex>=0));}
   getClientRects(){return this.hidden?[]:[this.getBoundingClientRect()];}
   contains(node){return node===this||this.children.some(child=>child.contains(node));}
   getBoundingClientRect(){return {left:300,top:0,right:1000,bottom:900};}
  }
+ globalThis.HTMLElement=Node;
  globalThis.document={querySelectorAll:()=>[],head:new Node('head'),body:new Node('body'),documentElement:new Node('html'),activeElement:null,createElement:tag=>new Node(tag),createTextNode:text=>{const node=new Node('#text');node.textContent=text;return node;},getElementById:id=>all(document.body).find(n=>n.id===id)};
  let scroll;
  globalThis.window={scrollX:4,scrollY:360,scrollTo:value=>{scroll=value;}};
@@ -115,6 +118,81 @@ try{
  tracked.close();assert.equal(trackedDialog.open,false);assert.equal(document.activeElement,trigger);
  await assert.rejects(createCommentsReader([],undefined,css,undefined,{developingStory:'arbitrary'}));
  await assert.rejects(createCommentsReader([],'2026-11-15',css,undefined,{developingStory:developing}));
+ // Count checks start only for an open, visible dialog. Refresh keeps the
+ // current row, focused control and expanded branch when new comments arrive.
+ const nativeInterval=globalThis.setInterval,nativeClearInterval=globalThis.clearInterval,nativeNow=Date.now;
+ const intervalCallbacks=new Map();let intervalId=0,now=Date.parse('2026-12-02T00:00Z'),visibilityChange;
+ globalThis.setInterval=(callback,delay)=>{assert.equal(delay,60_000);const id=++intervalId;intervalCallbacks.set(id,callback);return id;};
+ globalThis.clearInterval=id=>intervalCallbacks.delete(id);
+ Date.now=()=>now;document.addEventListener=(event,callback)=>{if(event==='visibilitychange')visibilityChange=callback;};
+ try{
+  expectedVersion=null;
+  const live=await createCommentsReader(stories,undefined,css);
+  const liveCount=(commentCount)=>({storyId:1,commentCount,commentCountAt:new Date(now).toISOString()});
+  const withCount=(comments,commentCount)=>({...page(1,1,comments),...liveCount(commentCount)});
+  const first=comment(101,1,{replyCount:1,repliesAvailable:true});
+  live.open(1,trigger);
+  const liveDialog=document.body.children.at(-1),pane=find(liveDialog,'comments-scroll');
+  const refresh=find(liveDialog,'comments-refresh'),update=find(liveDialog,'comments-update');
+  reply(queue.shift(),withCount([first,comment(102)],3));await tick();
+  const show=find(liveDialog,'comment-replies-toggle');
+  show.dispatch('click');
+  reply(queue.shift(),page(1,101,[comment(201,101)]));await tick();
+  const readingRow=findAll(liveDialog,'comment-node').find(row=>row.textContent.includes('author_102'));
+  const oldReply=findAll(liveDialog,'comment-node').find(row=>row.textContent.includes('author_201'));
+  const readingControl=find(readingRow,'comment-collapse');
+  readingControl.focus();
+  pane.scrollTop=180;pane.getBoundingClientRect=()=>({top:100,bottom:460});
+  for(const row of findAll(liveDialog,'comment-node')){
+   const rect=()=>{const top=20+100*row.parentElement.children.indexOf(row);return {top,bottom:top+45};};
+   find(row,'comment-meta').getBoundingClientRect=rect;
+   find(row,'comment-text').getBoundingClientRect=rect;
+  }
+  const runPoll=()=>[...intervalCallbacks.values()][0]();
+  now+=59_000;runPoll();assert.equal(queue.length,0);
+  now+=1_000;runPoll();
+  const check=queue.shift();assert.ok(check.url.includes('countOnly=1'));assert.equal(check.url.includes('offset='),false);
+  reply(check,liveCount(5));await tick();
+  assert.equal(update.textContent,'Discussion updated');
+  assert.equal(find(liveDialog,'comments-count').textContent,'5 comments');
+  assert.equal(findAll(liveDialog,'comment-node').length,3,'count check does not disturb the visible comments');
+  refresh.dispatch('click');
+  const freshRoot=queue.shift();assert.ok(freshRoot.url.includes('refresh=1'));
+  reply(freshRoot,withCount([comment(103),{...first,replyCount:2},comment(102)],5));await tick();
+  const freshReplies=queue.shift();assert.ok(freshReplies.url.includes('parentId=101')&&freshReplies.url.includes('refresh=1'));
+  reply(freshReplies,page(1,101,[comment(201,101),comment(202,101)]));await tick();
+  assert.equal(update.textContent,'Comments refreshed');
+  assert.equal(show.getAttribute('aria-expanded'),'true');
+  assert.equal(findAll(liveDialog,'comment-node').find(row=>row.textContent.includes('author_201')),oldReply);
+  assert.equal(findAll(liveDialog,'comment-node').find(row=>row.textContent.includes('author_102')),readingRow);
+  assert.equal(pane.scrollTop,280,'scroll compensates for the new row above the existing reading position');
+  assert.equal(document.activeElement,readingControl);
+  assert.equal(findAll(liveDialog,'comment-node').length,5);
+  refresh.dispatch('click');reply(queue.shift(),{},503);await tick();
+  assert.match(update.textContent,/Couldn’t refresh/);
+  assert.equal(findAll(liveDialog,'comment-node').length,5,'failed refresh preserves the loaded discussion');
+
+  refresh.dispatch('click');
+  reply(queue.shift(),withCount([comment(104),comment(103),{...first,replyCount:2},comment(102)],6));await tick();
+  reply(queue.shift(),{},503);await tick();
+  assert.equal(update.textContent,'Comments refreshed. Some replies couldn’t be updated.');
+  assert.equal(findAll(liveDialog,'comment-node').length,6,'a branch failure keeps its replies and still refreshes the root');
+
+  const newest=findAll(liveDialog,'comments-order-button').find(button=>button.textContent==='Newest');
+  newest.dispatch('click');
+  const newestRequest=queue.shift();assert.ok(newestRequest.url.includes('sort=newest'));
+  reply(newestRequest,withCount([comment(202,101),comment(103)],5));await tick();
+  assert.equal(newest.getAttribute('aria-pressed'),'true');
+  assert.deepEqual(findAll(liveDialog,'comment-author').map(node=>node.textContent),['author_202','author_103']);
+  assert.equal(all(liveDialog).find(node=>node.textContent==='Parent comment').href,'https://news.ycombinator.com/item?id=101');
+  document.hidden=true;now+=60_000;runPoll();assert.equal(queue.length,0);
+  document.hidden=false;visibilityChange();
+  const closingPoll=queue.shift();assert.ok(closingPoll.url.includes('countOnly=1'));
+  live.close();assert.equal(intervalCallbacks.size,0);assert.equal(closingPoll.options.signal.aborted,true);
+ }finally{
+  globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClearInterval;Date.now=nativeNow;
+  delete document.addEventListener;delete document.hidden;
+ }
  // Native dialog unavailable: no interception/controller request is attempted.
  const originalCreate=document.createElement;document.createElement=tag=>{const n=originalCreate(tag);if(tag==='dialog')n.showModal=undefined;return n;};assert.equal((await createCommentsReader(stories,undefined,css)).open(1,trigger),false);assert.equal(queue.length,0);
 

@@ -116,6 +116,51 @@ try {
     const head = await f.service(req(undefined, { method: 'HEAD' }), {}); assert.equal(head.status, 200); assert.equal(await head.text(), '');
   }
   {
+    const items = {100:root([101],{descendants:4}),101:comment(101),301:comment(301,101),
+      302:comment(302,101,{deleted:true}),303:comment(303,105)};
+    const requests=[];
+    const f=fixture(items,{fetcher:async (input,options)=>{
+      const url=new URL(input);requests.push(url);
+      assert.equal(options.credentials,'omit');assert.equal(options.redirect,'manual');
+      if(url.hostname==='hn.algolia.com'){
+        assert.equal(url.pathname,'/api/v1/search_by_date');
+        assert.equal(url.searchParams.get('tags'),'comment,story_100');
+        assert.equal(url.searchParams.get('hitsPerPage'),'12');
+        const second=url.searchParams.get('page')==='1';
+        const hit=(id,parent,story=100)=>({objectID:String(id),story_id:story,parent_id:parent,comment_text:'indexed copy'});
+        return json({nbHits:13,hits:second?[hit(101,100)]:[hit(303,101),hit(302,101),hit(301,101),hit(999,100,999)]});
+      }
+      return json(items[Number(url.pathname.match(/(\d+)\.json$/)[1])]??null);
+    }});
+    const newest=await invoke(f.service,'storyId=100&sort=newest');
+    assert.equal(newest.response.status,200);
+    assert.deepEqual(newest.data.comments.map(c=>[c.id,c.parentId]),[[301,101]],'newest includes nested replies and suppresses deleted and mismatched items');
+    assert.equal(newest.data.page.nextOffset,12);
+    assert.equal(newest.data.page.partial,true);
+    assert.ok(JSON.stringify(newest.data.comments).includes('Comment 301'));
+    assert.ok(!JSON.stringify(newest.data).includes('indexed copy'));
+    assert.ok(!requests.some(url=>url.pathname.endsWith('/999.json')));
+    assert.deepEqual((await invoke(f.service,'storyId=100&sort=newest&offset=12')).data.comments.map(c=>c.id),[101]);
+    assert.deepEqual((await invoke(f.service)).data.comments.map(c=>c.id),[101],'ordinary discussion keeps HN ranking');
+    for(const suffix of ['sort=ranked','sort=newest&parentId=100','sort=newest&countOnly=1','refresh=true','countOnly=1&refresh=1']){
+      assert.equal((await invoke(f.service,'storyId=100&'+suffix)).response.status,400);
+    }
+  }
+  {
+    let now=Date.parse('2026-12-02T00:00:00Z');
+    const items={100:root([101],{descendants:1}),101:comment(101),102:comment(102)};
+    const f=fixture(items,{now:()=>now});
+    await invoke(f.service);
+    items[100]=root([102,101],{descendants:2});now+=limits.refreshCacheMs+1;
+    assert.equal((await invoke(f.service)).data.commentCount,1,'ordinary cache still valid');
+    const fresh=await invoke(f.service,'storyId=100&refresh=1');
+    assert.deepEqual(fresh.data.comments.map(c=>c.id),[102,101]);
+    assert.equal(fresh.data.commentCount,2);
+    const reads=f.calls.length;
+    await invoke(f.service,'storyId=100&refresh=1');
+    assert.equal(f.calls.length,reads,'nearby refreshes share the newly cached items');
+  }
+  {
     const f = fixture({ 100: root() });
     const invalid = ['', 'storyId=0', 'storyId=-1', 'storyId=1.2', 'storyId=1e2', 'storyId=01', 'storyId=9007199254740992', 'storyId=https://evil.example', 'storyId=100&storyId=101', 'storyId=100&url=https://evil.example', 'storyId=100&parentId=0', 'storyId=100&offset=1', 'storyId=100&offset=600', 'storyId=100&offset=-12', 'storyId=100&offset=00', 'storyId=100&date=2026-02-30', 'storyId=100&date=', 'storyId=100&date=2026-11-03&date=2026-11-02', 'storyId=100&' + 'x'.repeat(2048)];
     for (const query of invalid) assert.equal((await invoke(f.service, query)).response.status, 400, query);
