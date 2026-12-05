@@ -4,7 +4,7 @@ import {useEffect,useState,useRef} from 'react';
 import {categories,type Edition,type Story} from '../lib/contracts';
 import {renderDevelopingSection} from '../lib/developing-news/render';
 import type {PublicNews} from '../lib/developing-news/types';
-import {articleSummaryText,summaryText} from '../lib/summary';
+import {articleSummaryParts,summaryText} from '../lib/summary';
 import {renderDiscussionHighlights} from '../lib/discussion-markup';
 import {installDiscussionCarousel} from '../web/discussion-carousel';
 import {editionLayout} from '../lib/layout';
@@ -15,7 +15,7 @@ function SearchIcon(){return <svg viewBox="0 0 24 24" width="21" height="21" ari
 function ThemeIcon({theme}:{theme:Theme}){return theme==='dark'?<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="1.6" fill="none"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19" stroke="currentColor" strokeWidth="1.6"/></svg>:<svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path d="M20.5 14.4A8.6 8.6 0 0 1 9.6 3.5 8.7 8.7 0 1 0 20.5 14.4Z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/></svg>}
 function StoryMeta({s}:{s:Story}){return <div className="story-meta"><a href={s.url} target="_blank" rel="noopener noreferrer">{s.publisher}</a><span aria-hidden="true">·</span><a className="discussion-link" href={'https://news.ycombinator.com/item?id='+s.id} target="_blank" rel="noopener noreferrer" title={`${s.score.toLocaleString()} points on Hacker News`}>{s.comments.toLocaleString()} comments</a></div>}
 function Photo({s,lead=false}:{s:Story,lead?:boolean}){const [failed,setFailed]=useState(false);if(!s.image||failed)return null;return <figure className="story-photo"><a href={s.url} target="_blank" rel="noopener noreferrer" tabIndex={-1}><img src={s.image} alt={s.imageAlt||s.headline} loading={lead?'eager':'lazy'} referrerPolicy="no-referrer" onError={()=>setFailed(true)}/></a><figcaption>{s.imageCredit||s.publisher}</figcaption></figure>}
-function Article({s,lead=false,variant='',showDeck=true,showPhoto=true}:{s:Story,lead?:boolean,variant?:string,showDeck?:boolean,showPhoto?:boolean}){const summary=articleSummaryText(s,{featured:lead||variant==='secondary',compact:!showDeck,showPhoto});return <article data-story-id={s.id} className={'article '+(lead?'lead ':'')+variant}><h2><a href={s.url} target="_blank" rel="noopener noreferrer">{s.headline}</a></h2>{summary&&<p className="deck">{summary}</p>}<StoryMeta s={s}/>{showPhoto&&<Photo key={s.id} s={s} lead={lead}/>}</article>}
+function Article({s,lead=false,variant='',showDeck=true,showPhoto=true}:{s:Story,lead?:boolean,variant?:string,showDeck?:boolean,showPhoto?:boolean}){const {main,detail}=articleSummaryParts(s,{featured:lead||variant==='secondary',compact:!showDeck,showPhoto});return <article data-story-id={s.id} className={'article '+(lead?'lead ':'')+variant}><h2><a href={s.url} target="_blank" rel="noopener noreferrer">{s.headline}</a></h2>{main&&<p className="deck" data-has-detail={detail?'':undefined}>{main}</p>}{detail&&<p className="lead-context">{detail}</p>}<StoryMeta s={s}/>{showPhoto&&<Photo key={s.id} s={s} lead={lead}/>}</article>}
 export default function FrontPage({initialEdition}:{initialEdition:Edition}){
  const [developing,setDeveloping]=useState<PublicNews|null>(null);
  useEffect(()=>{fetch('/api/developing-news').then(r=>r.ok?r.json():null).then(data=>setDeveloping(data as PublicNews|null)).catch(()=>{});},[]);

@@ -117,3 +117,7 @@ footer .edition-update{display:block;font-family:var(--sans);font-size:12px;line
 .technology-grid-desk .desk-layout .deck{margin:8px 0;line-height:1.4}
 .technology-grid-desk .desk-layout .story-meta{margin-top:8px}
 @media(max-width:600px){.technology-grid-desk .desk-layout{grid-template-columns:1fr;grid-auto-rows:auto;gap:8px}}
+
+/* Keep a feature's second sentence quieter than its main deck. */
+.lead-column .deck[data-has-detail]{margin-bottom:6px}
+.lead-column .lead-context{color:var(--deck);font-size:15px;line-height:1.45;margin:0 0 16px;text-wrap:pretty;overflow-wrap:anywhere}

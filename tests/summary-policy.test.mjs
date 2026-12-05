@@ -3,7 +3,7 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';i
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ht-summary-'));
 try{
  async function mod(file){const out=path.join(tmp,file.replaceAll('/','-')+'.mjs');await build({entryPoints:[file+'.ts'],bundle:true,platform:'node',format:'esm',outfile:out});return import(pathToFileURL(out));}
- const {validateEdition}=await mod('lib/news');const {summaryText}=await mod('lib/summary');const {articleMarkup}=await mod('lib/markup');const {renderEdition}=await mod('lib/render-edition');
+ const {validateEdition}=await mod('lib/news');const {summaryText,articleSummaryParts}=await mod('lib/summary');const {articleMarkup}=await mod('lib/markup');const {renderEdition}=await mod('lib/render-edition');
  const generatedAt=new Date().toISOString();
  const source={id:1,title:'Original HN title',url:'https://example.org/article',score:100,comments:20,time:Math.floor(Date.now()/1000)-100,category:'Technology',editorialScore:100,placement:'lead',hnRank:1,hnPage:1};
  const snapshot={schemaVersion:1,summaryPolicyVersion:1,selectionVersion:1,layoutVersion:1,policyVersion:'hn-balanced-v2',basePublicationVersion:'base',generatedAt,frontPageIds:[1],sourcePages:[],algorithmVersion:2,candidateCount:1,fetchedCount:1,rankedStories:[source],selectedStories:[source]};
@@ -24,15 +24,21 @@ try{
  assert.equal(summaryText(oldLimitation),oldLimitation.summary);assert.ok(!articleMarkup(oldLimitation,{deck:false}).includes('class="deck"'));assert.ok(articleMarkup(oldLimitation).includes(oldLimitation.summary));
  assert.ok(articleMarkup(story,{deck:false}).includes(story.shortSummary));assert.ok(!articleMarkup(story,{deck:false}).includes(story.summary));assert.ok(articleMarkup(story).includes(story.summary));
  for(const deck of [true,false])assert.ok(articleMarkup(unavailable,{deck}).includes('<p class="deck">Summary unavailable</p>'));
+ const context='The authors tested it on three synthetic datasets.';
+ const featured={...story,summary:story.shortSummary+' '+context};
  for(const opts of [{lead:true},{variant:'secondary'}]){
-  const illustrated={...story,image:'https://example.org/photo.jpg'};
-  assert.ok(articleMarkup(story,opts).includes(story.summary),'text-only feature shows the full version');
-  const withPhoto=articleMarkup(illustrated,opts);
-  assert.ok(withPhoto.includes(story.shortSummary)&&!withPhoto.includes(story.summary)&&withPhoto.includes('story-photo'),'illustrated feature uses the compact version');
-  assert.ok(articleMarkup(illustrated,{...opts,showPhoto:false}).includes(story.summary),'hidden photos do not shorten the deck');
-  assert.ok(articleMarkup({...legacy,image:illustrated.image},opts).includes(legacy.summary),'legacy illustrated feature falls back to available text');
+  const feature=(s,showPhoto=true)=>articleMarkup(s,{...opts,showPhoto,featureCopy:articleSummaryParts(s,{featured:true,compact:false,showPhoto})});
+  const illustrated={...featured,image:'https://example.org/photo.jpg'};
+  const noPhoto=feature(featured);
+  assert.ok(noPhoto.includes(featured.shortSummary)&&noPhoto.includes('<p class="lead-context">'+context+'</p>'),'text-only feature shows a distinct context sentence');
+  const withPhoto=feature(illustrated);
+  assert.ok(withPhoto.includes(featured.shortSummary)&&!withPhoto.includes(context)&&withPhoto.includes('story-photo'),'illustrated feature uses only the compact version');
+  assert.ok(feature(illustrated,false).includes(context),'hidden photos do not remove context');
+  assert.ok(feature({...legacy,image:illustrated.image}).includes(legacy.summary),'legacy feature falls back to available text');
+  for(const invalid of [story,{...featured,summarySource:'page_description'},{...featured,summary:featured.summary+' Another sentence.'},{...featured,summary:featured.shortSummary+' '+('a'.repeat(151))+'.'}]){
+   assert.ok(!feature(invalid).includes('lead-context'),'omit unavailable, mismatched, or excessive context');
+  }
  }
-
  const evil='</p><script>alert("x")</script><img src=x onerror=x>';
  for(const deck of [true,false]){const html=articleMarkup({...story,summary:evil,shortSummary:evil},{deck});assert.ok(!html.includes('<script>'));assert.ok(html.includes('&lt;script&gt;'));}
  for(const layoutVersion of [1,2]){
