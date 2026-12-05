@@ -54,7 +54,7 @@ try{
  assert.equal(all(header).filter(n=>n.tagName==='A').length,1);assert.equal(all(dialog).some(n=>['INPUT','TEXTAREA'].includes(n.tagName)),false);
  for(const old of ['The conversation','Live comments from Hacker News','Reader Picks','All'])assert.equal(all(header).some(n=>n.textContent===old||n.textContent.startsWith(old)),false);
  const closeControl=find(dialog,'comments-close'),originalControl=find(dialog,'comments-original');closeControl.focus();assert.equal(dialog.dispatch('keydown',{key:'Tab',shiftKey:true}).defaultPrevented,true);assert.equal(document.activeElement,originalControl,'Shift+Tab wraps from Close to last visible control');assert.equal(dialog.dispatch('keydown',{key:'Tab'}).defaultPrevented,true);assert.equal(document.activeElement,closeControl,'Tab wraps to Close');
- assert.equal(calls,1);reader.open(1,trigger);assert.equal(calls,1,'repeated click dedupes');assert.ok(queue[0].url.includes('date=2026-11-02'));assert.equal(queue[0].options.credentials,'same-origin');assert.equal(queue[0].options.headers.Accept,'application/json');
+ assert.equal(calls,1);reader.open(1,trigger);assert.equal(calls,1,'repeated click dedupes');assert.ok(queue[0].url.includes('date=2026-11-02'));assert.ok(queue[0].url.includes('refresh=1'),'first open revalidates data even for an archived edition');assert.equal(queue[0].options.credentials,'same-origin');assert.equal(queue[0].options.headers.Accept,'application/json');
  const unsafe=comment(101,1,{content:[{type:'p',children:[{type:'text',text:'<img src=x onerror=alert(1)>'},{type:'a',href:'javascript:alert(1)',children:[{type:'text',text:'unsafe link'}]},{type:'a',href:'https://example.com/safe',children:[{type:'em',children:[{type:'text',text:'safe link'}]}]}]},{type:'pre',children:[{type:'code',children:[{type:'text',text:'<script>unsafe()</script>'}]}]}],replyCount:2,repliesAvailable:true,contentTruncated:true});
  const initial=[unsafe,comment(102,1,{deleted:true}),comment(103,1,{unavailable:true,by:null,time:null}),...Array.from({length:9},(_,i)=>comment(i+104))];
  reply(queue.shift(),page(1,1,initial,{total:14,nextOffset:12,partial:true,truncated:true}));await tick();
@@ -66,9 +66,14 @@ try{
  replies.dispatch('click');assert.equal(queue.length,0,'show/hide retains loaded replies');assert.deepEqual(findAll(findAll(dialog,'comment-page')[1],'comment-author').map(n=>n.textContent),['author_202','author_201'],'HN kids order preserved');
  const collapse=find(dialog,'comment-collapse');collapse.dispatch('click');assert.equal(collapse.attrs['aria-expanded'],'false');assert.equal(find(dialog,'comment-content').hidden,true);collapse.dispatch('click');assert.equal(collapse.attrs['aria-expanded'],'true');
  const more=find(dialog,'comment-page').children.at(-1);more.focus();more.dispatch('click');assert.equal(more.disabled,true);reply(queue.shift(),{},503);await tick();assert.equal(more.textContent,'Try again');assert.equal(more.disabled,false);assert.ok(dialog.textContent.includes('Comments could not be loaded'));assert.equal(findAll(dialog,'comment-node').length,14,'loaded content survives failed pagination');
- more.dispatch('click');const request=queue.shift();assert.ok(request.url.includes('offset=12'));reply(request,page(1,1,[comment(113),comment(114)],{offset:12,total:14}));await tick();assert.equal(more.hidden,true);assert.equal(document.activeElement.tagName,'LI','pagination focus stays within discussion');
+ more.dispatch('click');const request=queue.shift();assert.ok(request.url.includes('offset=12'));assert.ok(!request.url.includes('refresh=1'),'pagination keeps normal cache behavior');reply(request,page(1,1,[comment(113),comment(114)],{offset:12,total:14}));await tick();assert.equal(more.hidden,true);assert.equal(document.activeElement.tagName,'LI','pagination focus stays within discussion');
  const cancel=dialog.dispatch('cancel');assert.equal(cancel.defaultPrevented,true);assert.equal(dialog.open,false);assert.equal(document.activeElement,trigger);assert.deepEqual(scroll,{left:4,top:360,behavior:'instant'});assert.equal(document.documentElement.classList.contains('comments-open'),false);
- const before=calls;reader.open(1,trigger);await tick();assert.equal(calls,before,'reopen uses bounded short-lived cache');assert.equal(dialog.open,true);
+ const before=calls;reader.open(1,trigger);assert.equal(calls,before+1,'reopen revalidates despite a cached page');assert.equal(dialog.open,true);
+ const reopened=queue.shift();assert.ok(reopened.url.includes('refresh=1'));
+ assert.equal(findAll(dialog,'comment-node').length,0,'the stale page is not rendered while waiting for the fresh request');
+ reply(reopened,page(1,1,[comment(130)]));await tick();
+ assert.ok(dialog.textContent.includes('Text 130'),'the newly returned comment is shown');
+ assert.equal(findAll(dialog,'comment-node').length,1,'old cached comments were replaced');
  // A delayed native close event must never close a newly reopened dialog.
  dialog.dispatch('close');assert.equal(dialog.open,true);
  dialog.dispatch('pointerdown',{clientX:500,clientY:100});dialog.dispatch('click',{clientX:200,clientY:100});assert.equal(dialog.open,true,'drag from sheet is not a backdrop click');
@@ -103,7 +108,7 @@ try{
  try{
   const historic=await createCommentsReader(stories,undefined,css);historic.open(1,trigger);const historyDialog=document.body.children.at(-1);reply(queue.shift(),page());await tick();assert.equal(historyStack.length,2);assert.equal(history.state.htDiscussion.storyId,1);assert.equal(history.state.reader,'preserved');
   history.back();navigate();assert.equal(historyDialog.open,false);assert.equal(document.activeElement,trigger);assert.equal(historyIndex,0);assert.deepEqual(history.state,{reader:'preserved'});
-  history.forward();navigate();await tick();assert.equal(historyDialog.open,true);assert.equal(historyStack.length,2,'Forward does not add another entry');assert.equal(queue.length,0,'Forward may reuse bounded cache');
+  history.forward();navigate();await tick();assert.equal(historyDialog.open,true);assert.equal(historyStack.length,2,'Forward does not add another entry');const forwardRequest=queue.shift();assert.ok(forwardRequest.url.includes('refresh=1'),'Forward revalidates the reopened discussion');reply(forwardRequest,page());await tick();
   historic.open(2,trigger);reply(queue.shift(),page(2));await tick();assert.equal(historyStack.length,2,'switching stories replaces modal entry');assert.equal(history.state.htDiscussion.storyId,2);
   historic.close();assert.equal(historyDialog.open,false);assert.equal(navigation.length,1);historic.open(3,trigger);assert.equal(historyDialog.open,false,'rapid reopen waits for pending history cleanup');historyDialog.dispatch('close');navigate();assert.equal(historyDialog.open,true);assert.equal(history.state.htDiscussion.storyId,3);reply(queue.shift(),page(3));await tick();assert.equal(historyStack.length,2);historic.close();navigate();assert.equal(historyIndex,0);assert.equal(navigation.length,0);assert.equal(historyDialog.open,false);
  }finally{globalThis.history=originalHistory;window.addEventListener=originalListen;}
@@ -112,7 +117,7 @@ try{
  const tracked=await createCommentsReader([{id:88,headline:'An ongoing investigation'}],undefined,css,undefined,{developingStory:developing,fetcher:async url=>{developingURL=new URL(url,'https://example.com');return {ok:true,json:async()=>({...page(88),commentCount:122,commentCountAt:'2026-11-16T02:00:00.000Z'})};}});
  assert.equal(tracked.open(88,trigger),true);await tick();
  const trackedDialog=findAll(document.body,'comments-dialog').at(-1);
- assert.equal(developingURL.searchParams.get('developingStory'),developing);assert.equal(developingURL.searchParams.has('version'),false);
+ assert.equal(developingURL.searchParams.get('developingStory'),developing);assert.equal(developingURL.searchParams.has('version'),false);assert.equal(developingURL.searchParams.get('refresh'),'1');
  assert.equal(find(trackedDialog,'comments-count').textContent,'122 comments');assert.equal(find(trackedDialog,'comments-snapshot').hidden,false);
  assert.equal(find(trackedDialog,'comments-story-title').textContent,'An ongoing investigation');assert.equal(findAll(trackedDialog,'comment-node').length,1);
  tracked.close();assert.equal(trackedDialog.open,false);assert.equal(document.activeElement,trigger);
