@@ -292,7 +292,9 @@ export async function createCommentsReader(stories:DiscussionStory[],date?:strin
    started=true;busy=true;more.disabled=true;section.setAttribute('aria-busy','true');
    const offset=nextOffset;status.textContent=offset?'Loading more comments…':root?'Loading discussion…':'Loading replies…';
    try{
-    const page=await request(storyId,parentId,offset,sort);if(epoch!==generation)return;
+    // Opening or reopening a discussion should revalidate its first page,
+    // even when this reader already has that page cached.
+    const page=await request(storyId,parentId,offset,sort,root&&offset===0);if(epoch!==generation)return;
     let first:HTMLElement|null=null;
     for(const comment of page.comments){
      if(rows.has(comment.id))continue;
