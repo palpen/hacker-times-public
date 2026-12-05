@@ -761,18 +761,23 @@ test('partial discussion failures stay explicit and a safety hold prevents check
  }finally{globalThis.fetch=old;}
 });
 
-test('pinned publisher metadata and authored compact decks survive model-cache reuse without spending',async()=>{
+test('reuse authored copy without spending and keep long summaries only for evidence-rich lead cards',async()=>{
  const env={MUTATIONS_ENABLED:'true',LIVE_FETCH_ENABLED:'true',MODEL_API_ENABLED:'true',OPENAI_API_KEY:'fictional',MODEL_INPUT_USD_PER_MILLION:'0.125',MODEL_OUTPUT_USD_PER_MILLION:'0.50',MODEL_DAILY_LIMIT_MICRO_USD:'1000000',MODEL_MONTHLY_LIMIT_MICRO_USD:'5000000'};
- const s=await setup(env),f=snapshot(await s.call('root')),selected=f.selectedStories[0];await s.call('snapshot',{snapshot:f});
- const source={id:selected.id,generatedAt:f.generatedAt,kind:'article',excerpt:'The Fictional Gazette describes a synthetic paper sorting system.',description:'',publisher:'The Fictional Gazette',url:selected.url,fetchedAt:new Date().toISOString(),status:'fetched'};source.fingerprint=await api.digest(source);await s.call('source',{generatedAt:f.generatedAt,source});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:selected.id,title:selected.title,url:selected.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const s=await setup(env),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});
+ const lead=f.selectedStories.find(x=>x.placement==='lead'),tops=f.selectedStories.filter(x=>x.placement==='top');
+ assert.ok(lead&&tops.length>=2);
  const short='A fictional system sorts paper by color.';
- await s.call('model-reserve',{key,cost:100,dailyLimit:1000,monthlyLimit:2000});
- await s.call('model-complete',{key,actualCost:50,result:{story:{...selected,headline:selected.title,summary:'A longer previously generated summary that should not expand the newspaper card.',shortSummary:short,summarySource:'article',publisher:'fictional.example',articleStatus:'fetched',image:null,imageAlt:'',imageCredit:''},usage:{inputTokens:1,outputTokens:1,totalTokens:2},requested:true}});
- const before=(await s.call('status')).modelBudget;
- env.NEWSROOM={idFromName:x=>x,get:()=>({fetch:req=>s.newsroom.fetch(req)})};await api.summarize(env,{generatedAt:f.generatedAt,id:selected.id});
- const {story}=await s.storage.get('stage/'+f.generatedAt+'/'+selected.id);
- assert.equal(story.publisher,'The Fictional Gazette');assert.equal(story.summary,short);assert.equal(story.shortSummary,short);assert.deepEqual((await s.call('status')).modelBudget,before);
+ const full='A fictional system sorts paper by color. The operators report that each tray holds a separate category.';
+ for(const [selected,provenance,want] of [[lead,'article',full],[tops[0],'article',full],[tops[1],'article',short]]){
+  const source={id:selected.id,generatedAt:f.generatedAt,kind:'article',excerpt:'The Fictional Gazette describes a synthetic paper sorting system.',description:'',publisher:'The Fictional Gazette',url:selected.url,fetchedAt:new Date().toISOString(),status:'fetched'};source.fingerprint=await api.digest(source);await s.call('source',{generatedAt:f.generatedAt,source});
+  const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:selected.id,title:selected.title,url:selected.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+  await s.call('model-reserve',{key,cost:100,dailyLimit:1000,monthlyLimit:2000});
+  await s.call('model-complete',{key,actualCost:50,result:{story:{...selected,headline:selected.title,summary:full,shortSummary:short,summarySource:provenance,publisher:'fictional.example',articleStatus:'fetched',image:null,imageAlt:'',imageCredit:''},usage:{inputTokens:1,outputTokens:1,totalTokens:2},requested:true}});
+  const before=(await s.call('status')).modelBudget;
+  env.NEWSROOM={idFromName:x=>x,get:()=>({fetch:req=>s.newsroom.fetch(req)})};await api.summarize(env,{generatedAt:f.generatedAt,id:selected.id});
+  const {story}=await s.storage.get('stage/'+f.generatedAt+'/'+selected.id);
+  assert.equal(story.publisher,'The Fictional Gazette');assert.equal(story.summary,want);assert.equal(story.shortSummary,short);assert.deepEqual((await s.call('status')).modelBudget,before);
+ }
 });
 
 test('reviewed images publish immutable bytes, share text spending, and reuse cache across editions',async()=>{

@@ -24,6 +24,15 @@ try{
  assert.equal(summaryText(oldLimitation),oldLimitation.summary);assert.ok(!articleMarkup(oldLimitation,{deck:false}).includes('class="deck"'));assert.ok(articleMarkup(oldLimitation).includes(oldLimitation.summary));
  assert.ok(articleMarkup(story,{deck:false}).includes(story.shortSummary));assert.ok(!articleMarkup(story,{deck:false}).includes(story.summary));assert.ok(articleMarkup(story).includes(story.summary));
  for(const deck of [true,false])assert.ok(articleMarkup(unavailable,{deck}).includes('<p class="deck">Summary unavailable</p>'));
+ for(const opts of [{lead:true},{variant:'secondary'}]){
+  const illustrated={...story,image:'https://example.org/photo.jpg'};
+  assert.ok(articleMarkup(story,opts).includes(story.summary),'text-only feature shows the full version');
+  const withPhoto=articleMarkup(illustrated,opts);
+  assert.ok(withPhoto.includes(story.shortSummary)&&!withPhoto.includes(story.summary)&&withPhoto.includes('story-photo'),'illustrated feature uses the compact version');
+  assert.ok(articleMarkup(illustrated,{...opts,showPhoto:false}).includes(story.summary),'hidden photos do not shorten the deck');
+  assert.ok(articleMarkup({...legacy,image:illustrated.image},opts).includes(legacy.summary),'legacy illustrated feature falls back to available text');
+ }
+
  const evil='</p><script>alert("x")</script><img src=x onerror=x>';
  for(const deck of [true,false]){const html=articleMarkup({...story,summary:evil,shortSummary:evil},{deck});assert.ok(!html.includes('<script>'));assert.ok(html.includes('&lt;script&gt;'));}
  for(const layoutVersion of [1,2]){

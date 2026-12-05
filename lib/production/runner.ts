@@ -3,6 +3,7 @@ import {CollectionError,parseCollectionDetails,type CollectionDetails} from '../
 import {canReuseArchive} from './archived-copy';
 import {recoverFromFeed} from './publisher-feed';
 import type {Candidate} from '../contracts';
+import {isLeadColumnStory} from '../summary';
 import type {OfficialItem} from '../reporting';
 import {editorialRequestKey,unresolvedEditorialStatus} from './editorial-checkpoints';
 import {MAX_SNAPSHOT_AGE_MS} from './selection';
@@ -45,7 +46,7 @@ export async function sourceFor(env:ProductionEnv,generatedAt:unknown,id:unknown
 function positiveConfig(value:string|undefined,name:string,integer=false){
  const n=Number(value);if(!value||!Number.isFinite(n)||n<=0||(integer&&!Number.isSafeInteger(n)))throw new RequestError(name+' must be explicitly configured',503);return n;
 }
-async function writeCopy(env:RunEnv,source:Source,selected:Candidate){
+async function writeCopy(env:RunEnv,source:Source,selected:Candidate,featureSummary:boolean){
  const model=env.EDITORIAL_MODEL||'gpt-6-luna';
  const maxOutputTokens=env.MODEL_MAX_OUTPUT_TOKENS?positiveConfig(env.MODEL_MAX_OUTPUT_TOKENS,'Output token bound',true):1024;
  if(maxOutputTokens>4096)throw new RequestError('Output token bound exceeds policy',503);
@@ -84,7 +85,7 @@ async function writeCopy(env:RunEnv,source:Source,selected:Candidate){
   }else{
    if(!reservation.created&&reservation.state==='failed'&&reservation.retryable&&reservation.retryAt&&reservation.retryAt>Date.now()&&(reservation.attempt??1)<MAX_EDITORIAL_ATTEMPTS)throw new EditorialRetryError(Math.min(60_000,Math.max(1_000,reservation.retryAt-Date.now())));
    if(!reservation.created)throw new RequestError(reservation.state==='failed'?'Editorial output retry limit reached':'Prior model call has an uncertain outcome; review usage before any retry',409);
-   try{result=await generateEditorialCopy(source,selected,{apiKey:env.OPENAI_API_KEY,model,maxOutputTokens});}
+   try{result=await generateEditorialCopy(source,selected,{apiKey:env.OPENAI_API_KEY,model,maxOutputTokens,featureSummary});}
    catch(error){
     await call(env,'failure',{generatedAt:source.generatedAt,storyId:selected.id,kind:error instanceof EditorialModelError?error.kind:'transient',details:error instanceof EditorialModelError?error.details:null});
     if(error instanceof EditorialModelError&&((error.kind==='validation'&&error.details?.phase==='http'&&error.details.httpStatus===403)||isProviderOverload(error.kind,error.details))){
@@ -118,7 +119,8 @@ export async function summarize(env:RunEnv,args:Record<string,unknown>){
   const selected=initial.snapshot.selectedStories.find(x=>x.id===initial.source.id)!;
   const status=await call(env,'status',{generatedAt:source.generatedAt}) as {articles:{id:number;revision:number}[]};
   const staged=status.articles.find(x=>x.id===selected.id);if(staged)return {id:selected.id,revision:staged.revision,unchanged:true};
-  let result=await writeCopy(env,source,selected);
+  const featureSummary=isLeadColumnStory(initial.snapshot.selectedStories,selected.id);
+  let result=await writeCopy(env,source,selected,featureSummary);
   // Only an explicit insufficient-evidence outcome reaches recovery. Provider,
   // safety, budget and transport failures retain their original workflow.
   if(result.story.summarySource==='unavailable'&&source.kind!=='hn_post'&&source.kind!=='publisher_feed'&&
@@ -131,12 +133,12 @@ export async function summarize(env:RunEnv,args:Record<string,unknown>){
     const feed=await recoverFromFeed(selected.url,source.generatedAt,source.feedUrl);
     if(feed)recovered=await call(env,'recover-feed',{...pin,...feed}) as Source;
    }
-   if(recovered){source=recovered;phase='editorial_error';result=await writeCopy(env,source,selected);}
+   if(recovered){source=recovered;phase='editorial_error';result=await writeCopy(env,source,selected,featureSummary);}
   }
-  // The Sites newspaper uses concise decks. Reuse the fully authored compact
-  // sentence rather than clipping the long summary or making another API call.
-  // Publisher identity comes from this pinned source, including cached copy.
-  const story={...result.story,publisher:publisherFor(selected,source),summary:result.story.shortSummary??result.story.summary};
+  // Keep the evidence-backed full copy for the two feature cards. The renderer
+  // chooses the short version if image review subsequently adds a photo.
+  const fullCopy=featureSummary&&(result.story.summarySource==='article'||result.story.summarySource==='hn_post');
+  const story={...result.story,publisher:publisherFor(selected,source),summary:fullCopy?result.story.summary:result.story.shortSummary??result.story.summary};
   phase='stage_error';
   const receipt=await call(env,'stage',{generatedAt:source.generatedAt,story,sourceFingerprint:source.fingerprint});
   if(!story.summary)log(story.articleStatus===unresolvedEditorialStatus?'editorial_unresolved':'insufficient_source',source);
