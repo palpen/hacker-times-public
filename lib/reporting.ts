@@ -2,7 +2,7 @@ import {parseDocument} from 'htmlparser2';
 import {withGamesTopic} from './games-topic';
 import {extractPublicationDate} from './article-publication';
 import {boundedBody,boundedBytes,RequestError} from './security';
-import {extractArticleHtml} from './article-extraction';
+import {extractArticleHtml,MAX_PUBLISHER_IMAGE_CANDIDATES} from './article-extraction';
 import {extractArticlePdf,githubPdfSource} from './article-pdf';
 import {CollectionError,collectionFailure} from './collection-error';
 import { publicUrl, ranking, classifyTopic, selectStories, type Candidate } from './news';
@@ -65,8 +65,8 @@ function htmlRefreshTarget(html:string,from:string):string|undefined {
   if(next.origin===base.origin&&next.href!==base.href&&publicFetchUrl(next.href))return next.href;
  }catch{/* A malformed refresh leaves the original source intact. */}
 }
-type ArticleResult={articleStatus:string;excerpt:string;imageCandidates:string[];articlePublishedAt?:string|null;pageTitle?:string;description?:string;publisher?:string;feedUrl?:string;htmlRedirect?:true};
-export async function article(url:string,options:{fullText?:boolean;originalTitle?:string}={}):Promise<ArticleResult>{
+type ArticleResult={articleStatus:string;excerpt:string;imageCandidates:string[];imageScan?:'complete'|'partial';articlePublishedAt?:string|null;pageTitle?:string;description?:string;publisher?:string;feedUrl?:string;htmlRedirect?:true};
+export async function article(url:string,options:{fullText?:boolean;originalTitle?:string;inspectImages?:boolean}={}):Promise<ArticleResult>{
  let response:Response|undefined,readingBody=false;
  try{
   if(!publicFetchUrl(url))throw new SourceFetchError('fetch_url_rejected');
@@ -106,10 +106,16 @@ export async function article(url:string,options:{fullText?:boolean;originalTitl
    const feed=new URL(source.alternateFeed,fetched.finalUrl);
    if(feed.protocol==='https:'&&feed.origin===new URL(url).origin&&publicFetchUrl(feed.href))feedUrl=feed.href;
   }catch{/* Ignore invalid discovery metadata. */}
+  const discovered=new Set<string>();let uncertain=false;
+  if(options.inspectImages)for(const candidate of source.images){
+   if(candidate.startsWith('data:')||candidate.startsWith('blob:')){uncertain=true;continue;}
+   try{const target=new URL(candidate,fetched.finalUrl);target.hash='';if(publicFetchUrl(target.href))discovered.add(target.href);else uncertain=true;}catch{uncertain=true;}
+  }
   const {excerpt,description,pageTitle,publisher}=source;
   const available=!!(excerpt||description);
   return {...(target&&available?{htmlRedirect:true as const}:{}),articleStatus:available?'fetched':'insufficient_source_text',articlePublishedAt:extractPublicationDate(html,fetched.finalUrl),pageTitle,description,publisher,excerpt,...(feedUrl?{feedUrl}:{}),
-   imageCandidates:available&&image&&publicUrl(image)?[image]:[]};
+   imageCandidates:options.inspectImages?[...discovered].slice(0,MAX_PUBLISHER_IMAGE_CANDIDATES):available&&image&&publicUrl(image)?[image]:[],
+   ...(options.inspectImages&&available?{imageScan:uncertain||discovered.size>MAX_PUBLISHER_IMAGE_CANDIDATES?'partial' as const:'complete' as const}:{})};
  }catch(error){
   void response?.body?.cancel().catch(()=>{});
   const articleStatus=error instanceof SourceFetchError?error.code:

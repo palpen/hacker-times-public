@@ -30,8 +30,9 @@ export function validateEdition(input:unknown,previous?:Edition,snapshot?:Source
   if(source!==undefined&&source!=='unavailable'&&(!s.summary.trim()||typeof short!=='string'||!short.trim()))throw Error('Available summaries require source-backed full and short copy.');
   if(s.image&&!publicUrl(s.image))throw Error('Invalid image URL.');
   if(s.image!==undefined&&s.image!==null&&typeof s.image!=='string')throw Error('Invalid image URL.');
+  if(s.imageKind!==undefined&&(s.imageKind!=='illustration'||!s.image||!s.imageAlt))throw Error('Invalid image provenance.');
   for(const key of ['imageAlt','imageCredit','articleStatus'] as const)if(s[key]!==undefined&&typeof s[key]!=='string')throw Error('Invalid image or source metadata.');
-  return {id:s.id,title:s.title,headline:s.headline,summary:s.summary,...(source!==undefined?{summarySource:source}:{}),...(short!==undefined?{shortSummary:short}:{}),url:s.url,publisher:s.publisher,score:s.score,comments:s.comments,time:s.time,category:s.category,image:s.image||null,imageAlt:String(s.imageAlt||'').slice(0,400),imageCredit:String(s.imageCredit||'').slice(0,240),articleStatus:String(s.articleStatus||'').slice(0,180)};
+  return {id:s.id,title:s.title,headline:s.headline,summary:s.summary,...(source!==undefined?{summarySource:source}:{}),...(short!==undefined?{shortSummary:short}:{}),url:s.url,publisher:s.publisher,score:s.score,comments:s.comments,time:s.time,category:s.category,image:s.image||null,...(s.imageKind?{imageKind:s.imageKind}:{}),imageAlt:String(s.imageAlt||'').slice(0,400),imageCredit:String(s.imageCredit||'').slice(0,240),articleStatus:String(s.articleStatus||'').slice(0,180)};
  });
  if(snapshot){
   if((snapshot.schemaVersion!==undefined&&snapshot.schemaVersion!==1)||(!snapshot.schemaVersion&&snapshot.algorithmVersion!==2)||Date.parse(snapshot.generatedAt)!==stamp)throw Error('Edition does not match a current expanded source snapshot.');

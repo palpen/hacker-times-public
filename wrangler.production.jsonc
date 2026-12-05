@@ -51,6 +51,7 @@
     "LIVE_FETCH_ENABLED": "false",
     "PUBLICATION_ENABLED": "false",
     "SCHEDULE_ENABLED": "false",
+    "EDITORIAL_ILLUSTRATION_ENABLED": "false",
     "DEVELOPING_NEWS_ENABLED": "false"
   },
   "triggers": {

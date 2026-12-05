@@ -1164,3 +1164,106 @@ test('article diagnostics classify separate phases and never include raw source 
  assert.equal(api.articleLogEvent('stage_error',{...row,kind:'article',htmlRedirect:true}).recovery,'html_refresh');
  assert.doesNotMatch(JSON.stringify(api.articleLogEvent('recovery_error',row)),/private-/);
 });
+
+const artEnv=()=>({MUTATIONS_ENABLED:'true',LIVE_FETCH_ENABLED:'true',MODEL_API_ENABLED:'true',EDITORIAL_ILLUSTRATION_ENABLED:'true',OPENAI_API_KEY:'fictional',EDITORIAL_MODEL:'gpt-6-luna',MODEL_INPUT_USD_PER_MILLION:'0.125',MODEL_OUTPUT_USD_PER_MILLION:'0.50',MODEL_DAILY_LIMIT_MICRO_USD:'1000000',MODEL_MONTHLY_LIMIT_MICRO_USD:'5000000'});
+const artSource={imageScan:'complete',excerpt:'A wholly fictional sorter makes an unusual choice: the output bin rejects every other red block, while all the other colors roll through untouched. The sorter never changes any blocks on the way through.'};
+function artFixture(){
+ const b=new Uint8Array(30),d=new DataView(b.buffer);d.setUint32(0,0x52494646);d.setUint32(4,22,true);d.setUint32(8,0x57454250);d.setUint32(12,0x56503858);d.setUint32(16,10,true);
+ b[24]=255;b[25]=5;b[27]=255;b[28]=1;
+ return b;
+}
+function modelAnswer(value){return Response.json({status:'completed',usage:{input_tokens:500,output_tokens:100,total_tokens:600},output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:JSON.stringify(value)}]}]});}
+async function artSeed(s,sourceExtra=artSource,offset=0){
+ const f=snapshot(await s.call('root'),Date.now()-120_000+offset);await s.call('snapshot',{snapshot:f});
+ for(let i=0;i<f.selectedStories.length;i++)await s.call('stage',await author(s,f,f.selectedStories[i],{},i===0?sourceExtra:{}));
+ return f;
+}
+
+test('approved illustration publishes only in the lead, has a disclosure and reuses immutable bytes',async()=>{
+ const env=artEnv(),s=await setup(env),old=globalThis.fetch,requests=[];
+ env.NEWSROOM={idFromName:()=>0,get:()=>({fetch:async req=>s.request(new URL(req.url).pathname.slice(1),await req.json())})};
+ globalThis.fetch=async(url,options)=>{
+  const body=JSON.parse(options.body);requests.push(body);
+  if(url==='https://api.openai.com/v1/images/generations'){
+   assert.equal(body.model,'gpt-image-2.6-flare');assert.equal(body.n,1);assert.equal(body.size,'1536x512');assert.equal(body.quality,'low');
+   assert.match(body.prompt,/linocut/);assert.match(body.prompt,/sorting fork/);assert.doesNotMatch(body.prompt,/wholly fictional sorter/);
+   return Response.json({data:[{b64_json:api.encodeImage(artFixture())}]});
+  }
+  assert.equal(url,'https://api.openai.com/v1/responses');
+  if(body.text.format.name==='illustration_brief')return modelAnswer({draw:true,scene:'A black sorting fork diverts the only brick-red block.'});
+  assert.equal(body.text.format.name,'illustration_review');assert.equal(body.input[0].content[1].detail,'low');
+  return modelAnswer({approved:true,alt:'A sorting fork diverts one red block.'});
+ };
+ try{
+  const f=await artSeed(s),at=f.generatedAt,id=f.selectedStories[0].id,op=(path,args)=>s.call(path,args);
+  assert.equal((await (await api.worker.fetch(new Request('https://hackertimes.ca/healthz'),env)).json()).editorialIllustrationEnabled,true);
+  const plan=await s.call('image-next',{generatedAt:at});assert.equal(plan.illustrate.id,id);
+  await api.processImage(env,plan,op);assert.equal(requests.length,3);
+  assert.equal((await s.call('status')).modelBudget.monthlyReservedMicroUsd,100_000);
+  await api.processImage(env,plan,op);assert.equal(requests.length,3);
+  const image=api.imageUrl(await api.hashImage(artFixture()));
+  assert.equal((await api.worker.fetch(new Request(image),env)).status,404,'staged files are private');
+  await s.call('validate',{generatedAt:at});await s.call('publish',{generatedAt:at});
+  const edition=await s.call('edition');assert.equal(edition.edition.stories[0].imageKind,'illustration');
+  assert.equal(edition.edition.stories.filter(story=>story.image).length,1);
+  assert.match(edition.html,/<figure class="story-photo editorial-illustration">.*?width="1536" height="512".*?<figcaption>AI illustration<\/figcaption>/);
+  const response=await api.worker.fetch(new Request(image),env);assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'image/webp');assert.deepEqual(new Uint8Array(await response.arrayBuffer()),artFixture());
+  const second=await artSeed(s,artSource,1000);await api.processImage(env,await s.call('image-next',{generatedAt:second.generatedAt}),op);
+  assert.equal(requests.length,3);assert.equal((await s.storage.get('stage/'+second.generatedAt+'/'+id)).story.image,image);
+ }finally{globalThis.fetch=old;}
+});
+
+test('tries the second publisher image before art, and uncertain scans or reviews never enable art',async()=>{
+ for(const mode of ['alternative','unknown','partial','disabled','all-rejected']){
+  const env=artEnv();if(mode==='disabled')env.EDITORIAL_ILLUSTRATION_ENABLED='false';
+  const s=await setup(env),old=globalThis.fetch,requests=[];
+  const f=await artSeed(s,{...artSource,imageScan:mode==='partial'?'partial':'complete',imageCandidate:'https://fictional.example/card.png',imageAlternatives:['https://fictional.example/diagram.png']});
+  const at=f.generatedAt,id=f.selectedStories[0].id;
+  globalThis.fetch=async(url,options)=>{
+   requests.push(url);
+   if(url==='https://fictional.example/card.png')return new Response(null,{status:mode==='unknown'?503:404});
+   if(url==='https://fictional.example/diagram.png')return new Response(imageFixture(),{headers:{'content-type':'image/png'}});
+   assert.equal(url,'https://api.openai.com/v1/responses');
+   const name=JSON.parse(options.body).text.format.name;
+   if(mode==='all-rejected'&&name==='illustration_brief')return modelAnswer({draw:false,scene:''});
+   assert.equal(name,'publisher_image_review');
+   return modelAnswer({approved:mode==='alternative',alt:mode==='alternative'?'Fictional sorter diagram.':''});
+  };
+  try{
+   const plan=await s.call('image-next',{generatedAt:at});await api.processImage(env,plan,(path,args)=>s.call(path,args));
+   assert.equal(requests.length,mode==='all-rejected'?4:3);assert.equal(requests[1],'https://fictional.example/diagram.png');
+   const record=await s.storage.get('stage/'+at+'/'+id);
+   if(mode==='alternative')assert.equal(record.story.imageCredit,'Fictional publisher');
+   else assert.equal(record.story.image,null);
+   assert.notEqual(record.story.imageKind,'illustration');
+   await s.call('validate',{generatedAt:at});await s.call('publish',{generatedAt:at});
+  }finally{globalThis.fetch=old;}
+ }
+});
+
+test('illustration refusal, timeout and budget exhaustion leave the news publishable without retries',async()=>{
+ for(const mode of ['skip','timeout','daily','monthly','shared-cap','rejected-art']){
+  const env=artEnv(),s=await setup(env),old=globalThis.fetch,requests=[],day=new Date().toISOString().slice(0,10),month=day.slice(0,7);
+  const f=await artSeed(s),at=f.generatedAt,id=f.selectedStories[0].id;
+  if(mode==='daily')await s.storage.put('illustration-day/'+day,true);
+  if(mode==='monthly')await s.storage.put('illustration-month/'+month,10);
+  if(mode==='shared-cap')await s.storage.put('budget/day/'+day,950_000);
+  globalThis.fetch=async(url,options)=>{
+   requests.push(url);
+   if(url==='https://api.openai.com/v1/images/generations'){
+    if(mode==='timeout')throw new DOMException('Fictional timeout','TimeoutError');
+    return Response.json({data:[{b64_json:api.encodeImage(artFixture())}]});
+   }
+   if(JSON.parse(options.body).text.format.name==='illustration_review')return modelAnswer({approved:false,alt:''});
+   return modelAnswer(mode==='skip'?{draw:false,scene:''}:{draw:true,scene:'One muted red block leaves the black assembly belt.'});
+  };
+  try{
+   const plan=await s.call('image-next',{generatedAt:at});const op=(path,args)=>s.call(path,args);
+   await api.processImage(env,plan,op);await api.processImage(env,plan,op);
+   assert.equal(requests.length,mode==='skip'?1:mode==='timeout'?2:mode==='rejected-art'?3:0);
+   assert.equal((await s.storage.get('stage/'+at+'/'+id)).story.image,null);
+   assert.equal((await s.call('status')).safetyStop,null);
+   await s.call('validate',{generatedAt:at});assert.equal((await s.call('publish',{generatedAt:at})).published,true);
+  }finally{globalThis.fetch=old;}
+ }
+});

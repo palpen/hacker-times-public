@@ -25,6 +25,7 @@ test('scheduled deployment preserves authority and caps while enabling one half-
     c => {c.vars.MODEL_INPUT_USD_PER_MILLION = '0.01';},
     c => {c.vars.OPENAI_API_KEY = 'fictional-key';},
     c => {c.vars.SCHEDULE_ENABLED = true;},
+    c => {c.vars.EDITORIAL_ILLUSTRATION_ENABLED = 'yes';},
     c => {c.vars.PUBLICATION_ENABLED = 'false';},
     c => {c.routes = [{pattern: 'fictional.example', custom_domain: true}];},
     c => {c.env = {production: {}};},

@@ -455,3 +455,31 @@ an already-consumed rejection marker prevent an old failure from authorizing a
 later uncertain request. Timeout, transport, payload, usage and safety failures
 are not eligible. Exhausted retries stay blocked; no fabricated or relabeled
 source-unavailable copy is published and no budget limit is increased.
+
+### Lead illustration fallback
+
+Subsequent editions may show a labeled 3:1 editorial illustration under the
+lead only. The normal publisher-image reviewer runs first, including up to five
+distinct HTML metadata and in-article hero, picture, lazy-image or poster
+candidates. A partial scan, forgotten provenance (older pinned editions), an
+uncertain image fetch/review, or inaccessible article evidence cannot authorize
+generation. Existing editions and their assets are not backfilled.
+
+The versioned house prompt and generation/review gates live in
+`lib/production/illustrations.ts`. A text model proposes one article-specific
+metaphor or declines. GPT Image 2.6 Flare renders a single WebP. The existing
+vision-capable editorial model must approve the result and supply alt text.
+A skipped, unavailable or rejected illustration never counts as required
+editorial content. Provider failures leave the lead text-only. Reader requests
+never call the provider. Repeated editions reuse approved art for the same
+article with unchanged evidence after rechecking publisher images.
+
+The scheduled configuration enables the fallback; staging defaults to off.
+For rollback set `EDITORIAL_ILLUSTRATION_ENABLED` to `false` in the scheduled
+configuration without changing the publication cron. The fallbacks share the
+existing text/image spending envelope. The additional illustration allowance is
+one reserved attempt per UTC day and ten per UTC month, with a conservative
+US$0.10 reservation per attempt (not a billing quote). There are no retries
+after an uncertain request. The optional `OPENAI_ILLUSTRATION_API_KEY` secret
+can grant just image generation if the existing `OPENAI_API_KEY` secret lacks
+image access; the editorial key still handles the text brief and visual review.

@@ -288,3 +288,18 @@ test('HTML refresh ignores cross-origin, credentials, body, scripts, templates, 
   assert.equal((await article(url)).htmlRedirect,undefined);assert.deepEqual(calls,[url,'https://fictional.example/second']);
  }
 });
+
+test('lead scan considers metadata, a hero, picture sources, and lazy article images before illustration',async()=>{
+ globalThis.fetch=async()=>htmlResponse(`<head><meta property="og:image" content="/share.png">
+ <meta name="twitter:image" content="/share.png"></head><main><article>
+ <header><img src="/hero.webp"></header><p>${prose}</p>
+ <picture><source srcset="/diagram-small.webp 360w, /diagram.webp 960w"><img src="/diagram.webp"></picture>
+ <img src="data:image/png;base64,placeholder" data-src="/lazy.jpg">
+ <aside><img src="/advert.png"></aside></article></main>`);
+ const source=await collectSource({...snapshot,selectedStories:[{...selected,placement:'lead'}]},selected.id);
+ assert.equal(source.imageScan,'complete');assert.equal(source.imageCandidate,'https://fictional.example/share.png');
+ assert.deepEqual(source.imageAlternatives,['https://fictional.example/hero.webp','https://fictional.example/diagram.webp','https://fictional.example/lazy.jpg']);
+ const ordinary=await collectSource(snapshot,selected.id);assert.equal(ordinary.imageCandidate,source.imageCandidate);assert.equal(ordinary.imageAlternatives,undefined);assert.equal(ordinary.imageScan,undefined);
+ globalThis.fetch=async()=>htmlResponse('<article><p>'+prose+'</p>'+Array.from({length:7},(_,i)=>'<img src="/asset'+i+'.jpg">').join('')+'</article>');
+ const overflow=await article(url,{inspectImages:true});assert.equal(overflow.imageScan,'partial');assert.equal(overflow.imageCandidates.length,5);
+});

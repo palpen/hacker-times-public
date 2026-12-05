@@ -20,6 +20,7 @@ const expected = {
   vars: {
     MUTATIONS_ENABLED: 'false',
     DEVELOPING_NEWS_ENABLED: 'false',
+    EDITORIAL_ILLUSTRATION_ENABLED: 'false',
     EDITORIAL_MODEL: 'gpt-6-luna',
     MODEL_API_ENABLED: 'false',
     AUTO_EDITORIAL_ENABLED: 'false',
@@ -75,7 +76,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       throw new Error('Staging configuration must be readable strict JSON.');
     }
     validateStagingConfig(config);
-    console.log('Reviewed staging configuration verified: six live flags off, no cron.');
+    console.log('Reviewed staging configuration verified: live flags off, no cron.');
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
