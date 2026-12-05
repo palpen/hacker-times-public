@@ -20,6 +20,9 @@ import {validDiscussionSnapshot,type DiscussionSnapshot} from '../discussion-hig
 import {discussionBatchCount,discussionBatchEdition,checkDiscussionBatch,combineDiscussionBatches} from './discussions';
 import type {Edition} from '../contracts';
 import type {ProductionEnv,Root,Snapshot,Staged,Source,Publication} from './types';
+import {MAX_PUBLISHER_IMAGE_CANDIDATES} from '../article-extraction';
+import {ILLUSTRATION_LABEL} from '../illustration-label';
+import {canIllustrate,illustrationKey,ILLUSTRATION_POLICY,ILLUSTRATION_RESERVE_MICRO_USD,ILLUSTRATION_LIMIT_PER_UTC_MONTH,type IllustrationResult} from './illustrations';
 import {publicFetchUrl} from '../reporting';
 import {imageHash,imageUrl,imageReviewKey,validImageAsset,cleanImageAlt,IMAGE_POLICY,type ImageAsset,type ImageResult} from './images';
 import type {PublisherRecoveryStatus,RecoveryCandidate,RecoveryReplacement} from '../publisher-recovery';
@@ -86,7 +89,11 @@ async function checkedEdition(store:Store,s:Snapshot,root:Root){
  for(const record of records)if(record.story.image){
   const hash=imageHash(record.story.image),source=await store.get<Source>(sourceKey(s.generatedAt,record.story.id));
   const review=record.imageReviewKey?await store.get<{state:string;result?:ImageResult}>('model/'+record.imageReviewKey):null;
-  if(!hash||!source||source.fingerprint!==record.sourceFingerprint||review?.state!=='completed'||review.result?.policy!==IMAGE_POLICY||review.result.hash!==hash||!review.result.approved||review.result.alt!==record.story.imageAlt||!await store.get('image-asset/'+hash+'/count'))throw new RequestError('Verified image evidence required',409);
+  const illustration=record.story.imageKind==='illustration';
+  if(!hash||!source||source.fingerprint!==record.sourceFingerprint||
+   (illustration&&(s.selectedStories[0]?.id!==record.story.id||source.imageScan!=='complete'||record.imageReviewKey!==await illustrationKey(source.url)))||
+   review?.state!=='completed'||review.result?.policy!==(illustration?ILLUSTRATION_POLICY:IMAGE_POLICY)||review.result.hash!==hash||
+   (!illustration&&!review.result.approved)||review.result.alt!==record.story.imageAlt||!await store.get('image-asset/'+hash+'/count'))throw new RequestError('Verified image evidence required',409);
  }
  const prior=root.version==='empty'?null:await readBlob<Publication>(store,'version/'+root.version);
  if(root.version!=='empty'&&!prior)throw new RequestError('Current edition missing; recovery required',503);
@@ -175,7 +182,7 @@ export class Newsroom {
     if(!safetyReport){
      const lease=await tx.get<{token:string;expiresAt:number}>('run/lease');
      if(args._runToken!==undefined&&(!lease||lease.token!==args._runToken||lease.expiresAt<=Date.now()))throw new RequestError('Runner lease expired or superseded',409);
-     if(lease&&lease.expiresAt>Date.now()&&args._runToken!==lease.token&&['/collect-items','/snapshot','/source','/recover-archive','/recover-feed','/stage','/validate','/publish','/model-reserve','/model-editorial-receipt','/model-editorial-settle','/model-complete','/model-failed','/model-rejected','/run-progress','/prepare-discussions','/save-discussion-batch','/image-next','/image-done'].includes(path))throw new RequestError('Another bounded runner owns editorial writes',409);
+     if(lease&&lease.expiresAt>Date.now()&&args._runToken!==lease.token&&['/collect-items','/snapshot','/source','/recover-archive','/recover-feed','/stage','/validate','/publish','/model-reserve','/model-editorial-receipt','/model-editorial-settle','/model-complete','/model-failed','/model-rejected','/run-progress','/prepare-discussions','/save-discussion-batch','/image-next','/image-done','/illustration-reserve'].includes(path))throw new RequestError('Another bounded runner owns editorial writes',409);
     }
     if(path==='/collect-items'){
      hold(root);
@@ -388,23 +395,81 @@ export class Newsroom {
      const {records,missing}=await stageRecords(tx,s);if(missing.length)throw new RequestError('Finish required articles before images',409);
      for(const record of records){
       const source=await tx.get<Source>(sourceKey(at,record.story.id));
-      if(source?.kind==='article'&&source.imageCandidate&&(source.excerpt.trim()||source.description.trim())&&record.story.summarySource!=='unavailable'&&!await tx.get('image-done/'+at+'/'+record.story.id))return {complete:false,id:record.story.id,source};
+      if(source?.kind!=='article'||source.fingerprint!==record.sourceFingerprint||record.story.summarySource==='unavailable'||await tx.get('image-done/'+at+'/'+record.story.id))continue;
+      const illustrate=this.env?.EDITORIAL_ILLUSTRATION_ENABLED==='true'&&s.selectedStories[0]?.id===record.story.id&&canIllustrate(source,record.story);
+      if(illustrate||source.imageCandidate&&(source.excerpt.trim()||source.description.trim()))return {complete:false,id:record.story.id,source,...(illustrate?{illustrate:record.story}:{})};
      }
      return {complete:true};
+    }
+    if(path==='/illustration-reserve'){
+     const id=Number(args.id),record=await tx.get<Staged>(stageKey(at,id)),source=await tx.get<Source>(sourceKey(at,id));
+     if(await tx.get('image-done/'+at+'/'+id))return {state:'skipped'};
+     if(this.env?.EDITORIAL_ILLUSTRATION_ENABLED!=='true'||!record||!source||source.fingerprint!==record.sourceFingerprint||s.selectedStories[0]?.id!==id||!canIllustrate(source,record.story))throw new RequestError('Eligible imageless lead required',409);
+     const key=await illustrationKey(source.url);
+     if(args.key!==key)throw new RequestError('Illustration does not match lead',409);
+     const candidates=[source.imageCandidate,...(source.imageAlternatives??[])].filter(Boolean);
+     const checks=args.publisherChecks;
+     if(!Array.isArray(checks)||checks.length!==candidates.length)throw new RequestError('Publisher-image checks required',409);
+     for(let i=0;i<candidates.length;i++){
+      const check=checks[i] as {url?:unknown;unusable?:boolean;reviewKey?:string;hash?:string}|null;
+      if(!check||check.url!==candidates[i])throw new RequestError('Publisher-image check identity mismatch',409);
+      if(check.unusable===true)continue; // Bounded runner conclusively rejected the file before model review.
+      if(!check.hash||!/^[a-f0-9]{64}$/.test(check.hash)||check.reviewKey!==await imageReviewKey({...source,imageCandidate:candidates[i]},this.env?.EDITORIAL_MODEL||'gpt-6-luna',check.hash))throw new RequestError('Verified publisher-image rejection required',409);
+      const review=await tx.get<{state:string;result?:ImageResult}>('model/'+check.reviewKey);
+      if(review?.state!=='completed'||review.result?.policy!==IMAGE_POLICY||review.result.hash!==check.hash||review.result.approved!==false||review.result.indeterminate)throw new RequestError('Verified publisher-image rejection required',409);
+     }
+     const evidence=await digest({excerpt:source.excerpt,description:source.description}),prior=await tx.get<Reservation&{evidence?:string;result?:IllustrationResult}>('model/'+key);
+     if(prior){
+      if(prior.state==='completed'&&prior.result?.policy===ILLUSTRATION_POLICY&&prior.evidence===evidence){
+       await tx.put('illustration-slot/'+at+'/'+id,key);
+       return {state:'completed',result:prior.result};
+      }
+      return {state:'skipped'}; // No retries or reuse against changed facts.
+     }
+     const now=new Date().toISOString(),day=now.slice(0,10),month=now.slice(0,7),cost=ILLUSTRATION_RESERVE_MICRO_USD;
+     const used=await tx.get<number>('illustration-month/'+month)??0;
+     const daily=await tx.get<number>('budget/day/'+day)??0,monthly=await tx.get<number>('budget/month/'+month)??0;
+     const dailyLimit=Math.min(1_000_000,Number(this.env.MODEL_DAILY_LIMIT_MICRO_USD)),monthlyLimit=Math.min(5_000_000,Number(this.env.MODEL_MONTHLY_LIMIT_MICRO_USD));
+     if(![dailyLimit,monthlyLimit].every(x=>Number.isSafeInteger(x)&&x>0)||await tx.get('illustration-day/'+day)||used>=ILLUSTRATION_LIMIT_PER_UTC_MONTH||daily+cost>dailyLimit||monthly+cost>monthlyLimit)throw new RequestError('Illustration budget limit reached; no API call made',429);
+     await tx.put('budget/day/'+day,daily+cost);await tx.put('budget/month/'+month,monthly+cost);
+     await tx.put('illustration-day/'+day,true);await tx.put('illustration-month/'+month,used+1);
+     await tx.put('model/'+key,{state:'reserved',cost,day,month,createdAt:now,evidence});
+     await tx.put('illustration-slot/'+at+'/'+id,key);
+     return {state:'created'};
     }
     if(path==='/image-done'){
      hold(root);const id=Number(args.id),record=await tx.get<Staged>(stageKey(at,id)),source=await tx.get<Source>(sourceKey(at,id));
      if(!s.selectedStories.some(row=>row.id===id)||!record||!source||source.fingerprint!==record.sourceFingerprint)throw new RequestError('Pinned image source required',409);
      const checkpoint='image-done/'+at+'/'+id;if(await tx.get(checkpoint))return {unchanged:true};
+     let verified:{key:string;hash:string;alt:string;credit:string;asset?:ImageAsset;illustration?:true}|undefined;
      if(args.asset||args.key){
-      if(source.kind!=='article'||!source.imageCandidate||record.story.summarySource==='unavailable')throw new RequestError('Article image evidence required',409);
+      if(source.kind!=='article'||!source.imageCandidate||record.story.summarySource==='unavailable'||args.illustrationKey)throw new RequestError('Article image evidence required',409);
       const asset=await validImageAsset(args.asset);
-      if(!asset||args.key!==await imageReviewKey(source,this.env?.EDITORIAL_MODEL||'gpt-6-luna',asset.hash))throw new RequestError('Image review identity mismatch',409);
-      const review=await tx.get<{state:string;result?:ImageResult}>('model/'+args.key),result=review?.result;
+      let matches=false;
+      if(asset)for(const candidate of [source.imageCandidate,...(source.imageAlternatives??[])])if(args.key===await imageReviewKey({...source,imageCandidate:candidate},this.env?.EDITORIAL_MODEL||'gpt-6-luna',asset.hash)){matches=true;break;}
+      if(!asset||!matches)throw new RequestError('Image review identity mismatch',409);
+      const key=String(args.key),review=await tx.get<{state:string;result?:ImageResult}>('model/'+key),result=review?.result;
       if(review?.state!=='completed'||result?.policy!==IMAGE_POLICY||result.hash!==asset.hash||!result.approved||!cleanImageAlt(result.alt))throw new RequestError('Approved visual verification required',409);
-      const assetKey='image-asset/'+asset.hash;
-      if(!await tx.get(assetKey+'/count'))await writeBlob(tx,assetKey,asset);
-      await tx.put(stageKey(at,id),{...record,revision:record.revision+1,imageReviewKey:args.key,story:{...record.story,image:imageUrl(asset.hash),imageAlt:result.alt,imageCredit:record.story.publisher}});
+      verified={key,hash:asset.hash,alt:result.alt,credit:record.story.publisher,asset};
+     }else if(args.illustrationKey){
+      const key=await illustrationKey(source.url);
+      if(this.env?.EDITORIAL_ILLUSTRATION_ENABLED!=='true'||s.selectedStories[0]?.id!==id||!canIllustrate(source,record.story)||args.illustrationKey!==key||await tx.get('illustration-slot/'+at+'/'+id)!==key)throw new RequestError('Reserved imageless lead required',409);
+      const slot=await tx.get<Reservation&{result?:IllustrationResult}>('model/'+key);
+      if(!slot)throw new RequestError('Illustration reservation missing',409);
+      if(args.illustration){
+       const {asset:provided,result}=args.illustration as {asset?:unknown;result?:IllustrationResult};
+       const asset=await validImageAsset(provided);
+       if(slot.state!=='reserved'||!asset||asset.width!==1536||asset.height!==512||asset.mime!=='image/webp'||result?.policy!==ILLUSTRATION_POLICY||result.hash!==asset.hash||!cleanImageAlt(result.alt))throw new RequestError('Approved illustration required',409);
+       await settleModel(tx,key,slot,result,slot.cost);
+       verified={key,hash:result.hash,alt:result.alt,credit:ILLUSTRATION_LABEL,illustration:true,asset};
+      }else if(slot.state==='completed'&&slot.result?.policy===ILLUSTRATION_POLICY&&await tx.get('image-asset/'+slot.result.hash+'/count')){
+       verified={key,hash:slot.result.hash,alt:slot.result.alt,credit:ILLUSTRATION_LABEL,illustration:true};
+      }
+     }
+     if(verified){
+      const assetKey='image-asset/'+verified.hash;
+      if(verified.asset&&!await tx.get(assetKey+'/count'))await writeBlob(tx,assetKey,verified.asset);
+      await tx.put(stageKey(at,id),{...record,revision:record.revision+1,imageReviewKey:verified.key,story:{...record.story,image:imageUrl(verified.hash),...(verified.illustration?{imageKind:'illustration' as const}:{}),imageAlt:verified.alt,imageCredit:verified.credit}});
       await tx.delete('validation/'+at);
      }
      await tx.put(checkpoint,true);await recordProgress(tx,at);return {saved:true};
@@ -437,6 +502,8 @@ export class Newsroom {
      if(source?.htmlRedirect!==undefined&&(source.htmlRedirect!==true||source.kind!=='article'||source.status!=='fetched'))throw new RequestError('Invalid source redirect marker');
      if(source?.publisher!==undefined&&(typeof source.publisher!=='string'||source.publisher.length>240||/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(source.publisher)))throw new RequestError('Invalid source publisher');
      if(source?.imageCandidate!==undefined&&(source.kind!=='article'||!publicFetchUrl(source.imageCandidate)))throw new RequestError('Invalid publisher image candidate');
+     if(source?.imageAlternatives!==undefined&&(!source.imageCandidate||!Array.isArray(source.imageAlternatives)||source.imageAlternatives.length>=MAX_PUBLISHER_IMAGE_CANDIDATES||!source.imageAlternatives.every(publicFetchUrl)||new Set([source.imageCandidate,...source.imageAlternatives]).size!==source.imageAlternatives.length+1))throw new RequestError('Invalid publisher image alternatives');
+     if(source?.imageScan!==undefined&&(source.kind!=='article'||source.status!=='fetched'||s.selectedStories[0]?.id!==source.id||!['complete','partial'].includes(source.imageScan)))throw new RequestError('Invalid publisher image scan');
      if(!source||source.generatedAt!==at||!s.selectedStories.some(x=>x.id===source.id&&x.url===source.url)||!['article','hn_post','unavailable'].includes(source.kind)||source.excerpt.length>8500||source.description.length>700||source.fingerprint!==await digest({...source,fingerprint:undefined}))throw new RequestError('Invalid source record');
      const key=sourceKey(at,source.id),existing=await tx.get<Source>(key);
      if(existing&&existing.fingerprint!==source.fingerprint)throw new RequestError('Source already saved; use existing verified work',409);

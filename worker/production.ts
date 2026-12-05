@@ -40,7 +40,7 @@ const worker={
     if(!['GET','HEAD'].includes(request.method))throw new RequestError('Method not allowed',405);
     const developing=await developingRoute(request,env);
     if(developing)response=developing;
-    else if(path==='/healthz')response=Response.json({mode:'production',publicationEnabled:env.PUBLICATION_ENABLED==='true',scheduleEnabled:env.SCHEDULE_ENABLED==='true'});
+    else if(path==='/healthz')response=Response.json({mode:'production',publicationEnabled:env.PUBLICATION_ENABLED==='true',scheduleEnabled:env.SCHEDULE_ENABLED==='true',editorialIllustrationEnabled:env.EDITORIAL_ILLUSTRATION_ENABLED==='true'});
     else if(path==='/readyz')response=await readinessResponse(env);
     else if(/^\/images\/[a-f0-9]{64}$/.test(path)){
      const hash=path.slice('/images/'.length),asset=await call(env,'image',{hash}) as ImageAsset;

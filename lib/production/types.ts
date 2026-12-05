@@ -12,6 +12,8 @@ export interface ProductionEnv {
   MODEL_API_ENABLED?: string;
   AUTO_EDITORIAL_ENABLED?: string;
   OPENAI_API_KEY?: string;
+  OPENAI_ILLUSTRATION_API_KEY?: string;
+  EDITORIAL_ILLUSTRATION_ENABLED?: string;
   MODEL_MAX_OUTPUT_TOKENS?: string;
   MODEL_INPUT_USD_PER_MILLION?: string;
   MODEL_OUTPUT_USD_PER_MILLION?: string;
@@ -27,7 +29,7 @@ export type Root = {
 };
 export type Snapshot = SourceSnapshot & {baseRevision:number; nextLedger:Ledger; leadAudit:BalancedLeadResult};
 export type Publication = {version:string; edition:Edition; html:string; leadEvidence?:string};
-export type Source = {id:number; generatedAt:string; fingerprint:string; kind:'article'|'hn_post'|'publisher_feed'|'archived_summary'|'unavailable'; feedUrl?:string; htmlRedirect?:true; archive?:ArchivedCopy; excerpt:string; description:string; publisher?:string; imageCandidate?:string; url:string; fetchedAt:string; status:string};
+export type Source = {id:number; generatedAt:string; fingerprint:string; kind:'article'|'hn_post'|'publisher_feed'|'archived_summary'|'unavailable'; feedUrl?:string; htmlRedirect?:true; archive?:ArchivedCopy; excerpt:string; description:string; publisher?:string; imageCandidate?:string; imageAlternatives?:string[]; imageScan?:'complete'|'partial'; url:string; fetchedAt:string; status:string};
 export type Staged = {revision:number; story:Edition['stories'][number]; sourceFingerprint:string; imageReviewKey?:string};
 export type CandidateBatch = {generatedAt:string; rankedStories:Candidate[]; selectedStories:Candidate[]};
 

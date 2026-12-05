@@ -10,7 +10,7 @@ export const IMAGE_OUTPUT_TOKENS=512;
 export const IMAGE_ORIGIN='https://hackertimes.ca';
 export type ImageAsset={hash:string;mime:string;base64:string;width:number;height:number};
 export type ImageDecision={approved:boolean;alt:string};
-export type ImageResult=ImageDecision & {policy:string;hash:string};
+export type ImageResult=ImageDecision & {policy:string;hash:string;indeterminate?:true};
 export const imageUrl=(hash:string)=>IMAGE_ORIGIN+'/images/'+hash;
 export const imageHash=(url:unknown)=>typeof url==='string'&&new RegExp('^'+IMAGE_ORIGIN.replace(/\./g,'\\.')+'/images/([a-f0-9]{64})$').exec(url)?.[1]||null;
 export function encodeImage(bytes:Uint8Array){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
@@ -34,16 +34,21 @@ export function imageDimensions(bytes:Uint8Array,mime:string):{width:number;heig
  return width>=320&&height>=180&&width<=8192&&height<=8192&&width*height<=25_000_000&&width/height>=0.5&&width/height<=3?{width,height}:null;
  }catch{return null;}
 }
+export class UnusablePublisherImage extends Error {}
 export async function fetchImage(url:string,fetcher:typeof fetch=fetch):Promise<ImageAsset>{
- let current=url;
+ let current=url;const signal=AbortSignal.timeout(8_000);
  for(let n=0;n<4;n++){
   if(!publicFetchUrl(current))throw new Error('Image URL is not public');
-  const r=await fetcher(current,{redirect:'manual',credentials:'omit',headers:{Accept:'image/jpeg,image/png,image/webp'},signal:AbortSignal.timeout(8_000)});
+  const r=await fetcher(current,{redirect:'manual',credentials:'omit',headers:{Accept:'image/jpeg,image/png,image/webp'},signal});
   if(r.status>=300&&r.status<400){const to=r.headers.get('location');void r.body?.cancel().catch(()=>{});if(!to)break;current=new URL(to,current).href;continue;}
   const mime=(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();
-  if(!r.ok||!['image/jpeg','image/png','image/webp'].includes(mime)){void r.body?.cancel().catch(()=>{});throw new Error('Image unavailable or unsupported');}
+  if(!r.ok||!['image/jpeg','image/png','image/webp'].includes(mime)){
+   void r.body?.cancel().catch(()=>{});
+   if(r.ok||r.status===404||r.status===410)throw new UnusablePublisherImage('Image missing or unsupported');
+   throw new Error('Publisher image availability uncertain');
+  }
   const bytes=await boundedBytes(r,MAX_IMAGE_BYTES,8_000),dimensions=imageDimensions(bytes,mime);
-  if(!dimensions)throw new Error('Image dimensions or format rejected');
+  if(!dimensions)throw new UnusablePublisherImage('Image dimensions or format rejected');
   return {hash:await hashImage(bytes),mime,base64:encodeImage(bytes),...dimensions};
  }
  throw new Error('Image redirect limit reached');

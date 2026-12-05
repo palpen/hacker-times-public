@@ -1,14 +1,15 @@
 import {Parser} from 'htmlparser2';
 
 const TEXT_LIMIT=24_000;
+export const MAX_PUBLISHER_IMAGE_CANDIDATES=5;
 const omitted=new Set(['head','script','style','nav','header','footer','noscript','aside','form','button','svg','iframe','template','select']);
 const blocks=new Set(['article','main','section','div','p','br','li','ul','ol','blockquote','pre','h1','h2','h3','h4','h5','h6','table','tr','td']);
 const chromeToken=/(?:^|[\s_-])(?:cookie|consent|social|share|sidebar|newsletter-signup|newsletter-form|newsletter-box|advertisement|footer|menu|comments?|discussion|related-(?:articles?|posts?|stories)|recommendations)(?:$|[\s_-])/i;
 const clean=(text:string)=>text.replace(/\s+/g,' ').trim();
-type Text={text:string;prose:string;hasHeading?:boolean};
-type Frame={tag:string;skip:boolean;link:boolean;heading:boolean;title:boolean;main?:Text;article?:Text};
+type Text={text:string;prose:string;hasHeading?:boolean;images:string[]};
+type Frame={tag:string;skip:boolean;skipImage?:boolean;link:boolean;heading:boolean;title:boolean;main?:Text;article?:Text};
 const newsletterChrome=/(?:^|\s)newsletter(?:$|\s)/i;
-const bucket=():Text=>({text:'',prose:''});
+const bucket=():Text=>({text:'',prose:'',images:[]});
 function append(target:Text,text:string,prose:boolean,limit:number){
  text=text.replace(/\s+/g,' ');
  if(target.text.length<limit)target.text+=text.slice(0,limit-target.text.length);
@@ -35,7 +36,8 @@ function descriptionMatchesTitle(description:string,title:string){
 export function extractArticleHtml(html:string,options:{fullText?:boolean;originalTitle?:string}={}){
  const textLimit=options.fullText?html.length:TEXT_LIMIT;
  const body=bucket(),mains:Text[]=[],articles:Text[]=[],stack:Frame[]=[];
- const metadata=new Map<string,string>();let title='',alternateFeed='';
+ const metadata=new Map<string,string>(),socialImages:string[]=[];let title='',alternateFeed='';
+ const remember=(list:string[],value?:string)=>{const url=value?.trim();if(url&&url.length<=2500&&!list.includes(url)&&list.length<=MAX_PUBLISHER_IMAGE_CANDIDATES)list.push(url);};
  const add=(text:string,frame:Frame)=>{
   const prose=!frame.link&&!frame.heading;
   if(frame.article){append(frame.article,text,prose,textLimit);return;}
@@ -51,15 +53,27 @@ export function extractArticleHtml(html:string,options:{fullText?:boolean;origin
    }
    if(name==='meta'){
     const key=(attributes.property||attributes.name||'').toLowerCase();
+    if(['og:image','og:image:url','og:image:secure_url','twitter:image','twitter:image:src'].includes(key))remember(socialImages,attributes.content);
     if(['og:description','description','og:site_name','og:image','twitter:image','twitter:image:src'].includes(key)&&!metadata.has(key))metadata.set(key,clean(attributes.content||'').slice(0,2500));
    }
    const classes=(attributes.id||'')+' '+(attributes.class||'');
    const skip=!!parent?.skip||omitted.has(name)||'hidden' in attributes||attributes['aria-hidden']==='true'||
     ['navigation','banner','contentinfo','dialog'].includes(attributes.role)||chromeToken.test(classes)||newsletterChrome.test(classes);
-   const frame:Frame={tag:name,skip,link:!!parent?.link||name==='a',heading:!!parent?.heading||/^h[1-6]$/.test(name),title:!!parent?.title||(name==='title'&&(!parent||stack.some(frame=>frame.tag==='head'))),main:parent?.main,article:parent?.article};
+   const skipImage=!!parent?.skipImage||omitted.has(name)&&!(name==='header'&&(parent?.article||parent?.main))||'hidden' in attributes||attributes['aria-hidden']==='true'||
+    ['navigation','banner','contentinfo','dialog'].includes(attributes.role)||chromeToken.test(classes)||newsletterChrome.test(classes);
+   const frame:Frame={tag:name,skip,skipImage,link:!!parent?.link||name==='a',heading:!!parent?.heading||/^h[1-6]$/.test(name),title:!!parent?.title||(name==='title'&&(!parent||stack.some(frame=>frame.tag==='head'))),main:parent?.main,article:parent?.article};
    if(!skip&&name==='main'&&mains.length<16){frame.main=bucket();mains.push(frame.main);}
    if(!skip&&name==='article'&&articles.length<32){frame.article=bucket();articles.push(frame.article);}
    if(!skip&&name==='h1'&&frame.article&&!frame.link)frame.article.hasHeading=true;
+   if(!skipImage&&(name==='img'||name==='video'&&!!attributes.poster||name==='source'&&parent?.tag==='picture')){
+    const bucket=frame.article??frame.main??body;
+    const width=parseInt(attributes.width||''),height=parseInt(attributes.height||'');
+    if(!(width>0&&width<320&&height>0&&height<180)){
+     const variants=(attributes['data-srcset']||attributes.srcset||'').split(',').map(x=>x.trim().split(/\s+/)[0]).filter(Boolean);
+     const image=variants.at(-1)||attributes['data-src']||attributes['data-lazy-src']||attributes.poster||attributes.src;
+     remember(bucket.images,image);
+    }
+   }
    stack.push(frame);
    if(!skip&&blocks.has(name))add(' ',frame);
   },
@@ -90,5 +104,6 @@ export function extractArticleHtml(html:string,options:{fullText?:boolean;origin
  // Site names and title-only metadata cannot support a separate summary.
  const description=(['og:description','description'].map(key=>metadata.get(key)||'').find(value=>value!==pageTitle&&value.length>=40&&(excerpt||!options.originalTitle||descriptionMatchesTitle(value,options.originalTitle)))||'').slice(0,700);
  return {excerpt,description,pageTitle,alternateFeed,publisher:(metadata.get('og:site_name')||'').slice(0,240),
+  images:[...new Set([...socialImages,...(selected?.images??[])])],
   image:metadata.get('og:image')||metadata.get('twitter:image')||metadata.get('twitter:image:src')||''};
 }

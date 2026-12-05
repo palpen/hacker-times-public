@@ -117,3 +117,6 @@ footer .edition-update{display:block;font-family:var(--sans);font-size:12px;line
 .technology-grid-desk .desk-layout .deck{margin:8px 0;line-height:1.4}
 .technology-grid-desk .desk-layout .story-meta{margin-top:8px}
 @media(max-width:600px){.technology-grid-desk .desk-layout{grid-template-columns:1fr;grid-auto-rows:auto;gap:8px}}
+
+/* The approved fallback is a shallow newspaper plate, not a lead photograph. */
+.lead .editorial-illustration img{display:block;width:100%;height:auto;max-height:none;aspect-ratio:3/1;object-fit:contain;background:#faf9f6}

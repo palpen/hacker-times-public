@@ -10,12 +10,13 @@ const flags = ['MUTATIONS_ENABLED', 'LIVE_FETCH_ENABLED', 'PUBLICATION_ENABLED',
 export function validateScheduledConfig(config) {
   // Only activation and the half-hour cron differ from the existing reviewed
   // Worker. Preserve its namespace, budgets, model, rates and approved custom domains.
-  if (!flags.every(key => config?.vars?.[key] === 'true') ||
+  if (!['true','false'].includes(config?.vars?.EDITORIAL_ILLUSTRATION_ENABLED) || !flags.every(key => config?.vars?.[key] === 'true') ||
       !isDeepStrictEqual(config?.triggers, {crons: ['*/30 * * * *']})) {
     throw new Error('Scheduled configuration requires seven explicit live flags and one half-hour cron.');
   }
   const staging = structuredClone(config);
   for (const flag of flags) staging.vars[flag] = 'false';
+  staging.vars.EDITORIAL_ILLUSTRATION_ENABLED = 'false';
   staging.triggers = {crons: []};
   validateStagingConfig(staging);
 }

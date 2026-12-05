@@ -25,13 +25,13 @@ export async function collectSource(s:Snapshot,id:number):Promise<Source>{
   const excerpt=typeof item.text==='string'?item.text.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,8500):'';
   source={id,generatedAt:s.generatedAt,kind:excerpt?'hn_post':'unavailable',excerpt,description:'',url:selected.url,fetchedAt:new Date().toISOString(),status:excerpt?'hn_self_post':'source_unavailable'};
  }else{
-  const result=await article(selected.url,{originalTitle:selected.title});
+  const result=await article(selected.url,{originalTitle:selected.title,inspectImages:selected.placement==='lead'});
   // A publisher outage must not pin the entire newsroom to this edition.
   // Preserve the selected link/title with no summary, just as for rate limits.
   // Sources are scoped to this snapshot, so the next edition fetches again.
   // HN collection/identity errors above still stop publication.
   const publisher='publisher' in result?result.publisher?.trim()??'':'';
-  source={id,generatedAt:s.generatedAt,kind:result.articleStatus==='fetched'?'article':'unavailable',excerpt:result.excerpt,...(result.htmlRedirect?{htmlRedirect:true}:{}),...('feedUrl' in result&&result.feedUrl?{feedUrl:result.feedUrl}:{}),description:('description' in result?result.description:'')||'',...(result.imageCandidates?.[0]?{imageCandidate:result.imageCandidates[0]}:{}),...(publisher&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(publisher)?{publisher}:{}),url:selected.url,fetchedAt:new Date().toISOString(),status:result.articleStatus==='unavailable_http_429'?'temporarily_rate_limited':result.articleStatus};
+  source={id,generatedAt:s.generatedAt,kind:result.articleStatus==='fetched'?'article':'unavailable',excerpt:result.excerpt,...(result.htmlRedirect?{htmlRedirect:true}:{}),...('feedUrl' in result&&result.feedUrl?{feedUrl:result.feedUrl}:{}),...(result.imageScan?{imageScan:result.imageScan}:{}),...(result.imageCandidates.length>1?{imageAlternatives:result.imageCandidates.slice(1)}:{}),description:('description' in result?result.description:'')||'',...(result.imageCandidates?.[0]?{imageCandidate:result.imageCandidates[0]}:{}),...(publisher&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(publisher)?{publisher}:{}),url:selected.url,fetchedAt:new Date().toISOString(),status:result.articleStatus==='unavailable_http_429'?'temporarily_rate_limited':result.articleStatus};
  }
  return {...source,fingerprint:await digest(source)};
 }
