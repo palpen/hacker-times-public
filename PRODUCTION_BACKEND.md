@@ -467,8 +467,12 @@ generation. Existing editions and their assets are not backfilled.
 
 The versioned house prompt and generation/review gates live in
 `lib/production/illustrations.ts`. A text model proposes one article-specific
-metaphor or declines. GPT Image 2.6 Flare renders a single WebP. The existing
+metaphor or declines. GPT Image 2.6 Flare renders a WebP. The existing
 vision-capable editorial model must approve the result and supply alt text.
+If it explicitly rejects the first render for a fixable clarity, style, marks,
+or grounding problem, a separately reserved retry uses that reason to write
+a different brief. The second render must pass the same checks. Unsafe or
+indeterminate outcomes, refusals, and provider errors never trigger a retry.
 A skipped, unavailable or rejected illustration never counts as required
 editorial content. Provider failures leave the lead text-only. Reader requests
 never call the provider. Repeated editions reuse approved art for the same
@@ -478,8 +482,10 @@ The scheduled configuration enables the fallback; staging defaults to off.
 For rollback set `EDITORIAL_ILLUSTRATION_ENABLED` to `false` in the scheduled
 configuration without changing the publication cron. The fallbacks share the
 existing text/image spending envelope. The additional illustration allowance is
-one reserved attempt per UTC day and ten per UTC month, with a conservative
-US$0.10 reservation per attempt (not a billing quote). There are no retries
+one new lead reservation per UTC day and up to ten render reservations per UTC
+month, including retries, with a conservative US$0.10 reservation per attempt
+(not a billing quote). A retry must fit the same day's shared spend cap and the
+same monthly caps; otherwise the lead stays text-only. There are no retries
 after an uncertain request. The optional `OPENAI_ILLUSTRATION_API_KEY` secret
 can grant just image generation if the existing `OPENAI_API_KEY` secret lacks
 image access; the editorial key still handles the text brief and visual review.
