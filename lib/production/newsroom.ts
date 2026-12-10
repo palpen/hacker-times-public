@@ -22,7 +22,7 @@ import type {Edition} from '../contracts';
 import type {ProductionEnv,Root,Snapshot,Staged,Source,Publication} from './types';
 import {MAX_PUBLISHER_IMAGE_CANDIDATES} from '../article-extraction';
 import {ILLUSTRATION_LABEL} from '../illustration-label';
-import {canIllustrate,illustrationKey,ILLUSTRATION_POLICY,ILLUSTRATION_RESERVE_MICRO_USD,ILLUSTRATION_LIMIT_PER_UTC_MONTH,type IllustrationResult} from './illustrations';
+import {canIllustrate,isIllustrationRetryReason,illustrationKey,ILLUSTRATION_POLICY,ILLUSTRATION_RESERVE_MICRO_USD,ILLUSTRATION_LIMIT_PER_UTC_MONTH,type IllustrationResult} from './illustrations';
 import {publicFetchUrl} from '../reporting';
 import {imageHash,imageUrl,imageReviewKey,validImageAsset,cleanImageAlt,IMAGE_POLICY,type ImageAsset,type ImageResult} from './images';
 import type {PublisherRecoveryStatus,RecoveryCandidate,RecoveryReplacement} from '../publisher-recovery';
@@ -402,6 +402,7 @@ export class Newsroom {
      return {complete:true};
     }
     if(path==='/illustration-reserve'){
+     hold(root);
      const id=Number(args.id),record=await tx.get<Staged>(stageKey(at,id)),source=await tx.get<Source>(sourceKey(at,id));
      if(await tx.get('image-done/'+at+'/'+id))return {state:'skipped'};
      if(this.env?.EDITORIAL_ILLUSTRATION_ENABLED!=='true'||!record||!source||source.fingerprint!==record.sourceFingerprint||s.selectedStories[0]?.id!==id||!canIllustrate(source,record.story))throw new RequestError('Eligible imageless lead required',409);
@@ -418,23 +419,28 @@ export class Newsroom {
       const review=await tx.get<{state:string;result?:ImageResult}>('model/'+check.reviewKey);
       if(review?.state!=='completed'||review.result?.policy!==IMAGE_POLICY||review.result.hash!==check.hash||review.result.approved!==false||review.result.indeterminate)throw new RequestError('Verified publisher-image rejection required',409);
      }
-     const evidence=await digest({excerpt:source.excerpt,description:source.description}),prior=await tx.get<Reservation&{evidence?:string;result?:IllustrationResult}>('model/'+key);
-     if(prior){
+     const evidence=await digest({excerpt:source.excerpt,description:source.description}),prior=await tx.get<Reservation&{evidence?:string;result?:IllustrationResult;runToken?:string}>('model/'+key);
+     const retry=args.retryReason!==undefined;
+     if(retry&&!isIllustrationRetryReason(args.retryReason))throw new RequestError('Actionable illustration rejection required',409);
+     const slotKey='illustration-slot/'+at+'/'+id;
+     const now=new Date().toISOString(),day=now.slice(0,10),month=now.slice(0,7),cost=ILLUSTRATION_RESERVE_MICRO_USD;
+     if(retry){
+      if(prior?.state!=='reserved'||prior.attempt!==1||prior.runToken!==args._runToken||prior.day!==day||prior.evidence!==evidence||await tx.get(slotKey)!==key)return {state:'skipped'};
+     }else if(prior){
       if(prior.state==='completed'&&prior.result?.policy===ILLUSTRATION_POLICY&&prior.evidence===evidence){
        await tx.put('illustration-slot/'+at+'/'+id,key);
        return {state:'completed',result:prior.result};
       }
-      return {state:'skipped'}; // No retries or reuse against changed facts.
+      return {state:'skipped'}; // Never resume an uncertain request or reuse against changed facts.
      }
-     const now=new Date().toISOString(),day=now.slice(0,10),month=now.slice(0,7),cost=ILLUSTRATION_RESERVE_MICRO_USD;
      const used=await tx.get<number>('illustration-month/'+month)??0;
      const daily=await tx.get<number>('budget/day/'+day)??0,monthly=await tx.get<number>('budget/month/'+month)??0;
      const dailyLimit=Math.min(1_000_000,Number(this.env.MODEL_DAILY_LIMIT_MICRO_USD)),monthlyLimit=Math.min(5_000_000,Number(this.env.MODEL_MONTHLY_LIMIT_MICRO_USD));
-     if(![dailyLimit,monthlyLimit].every(x=>Number.isSafeInteger(x)&&x>0)||await tx.get('illustration-day/'+day)||used>=ILLUSTRATION_LIMIT_PER_UTC_MONTH||daily+cost>dailyLimit||monthly+cost>monthlyLimit)throw new RequestError('Illustration budget limit reached; no API call made',429);
+     if(![dailyLimit,monthlyLimit].every(x=>Number.isSafeInteger(x)&&x>0)||(!retry&&await tx.get('illustration-day/'+day))||used>=ILLUSTRATION_LIMIT_PER_UTC_MONTH||daily+cost>dailyLimit||monthly+cost>monthlyLimit)throw new RequestError('Illustration budget limit reached; no API call made',429);
      await tx.put('budget/day/'+day,daily+cost);await tx.put('budget/month/'+month,monthly+cost);
      await tx.put('illustration-day/'+day,true);await tx.put('illustration-month/'+month,used+1);
-     await tx.put('model/'+key,{state:'reserved',cost,day,month,createdAt:now,evidence});
-     await tx.put('illustration-slot/'+at+'/'+id,key);
+     await tx.put('model/'+key,retry&&prior?{...prior,attempt:2,cost:prior.cost+cost}:{state:'reserved',cost,day,month,createdAt:now,evidence,attempt:1,...(typeof args._runToken==='string'?{runToken:args._runToken}:{})});
+     await tx.put(slotKey,key);
      return {state:'created'};
     }
     if(path==='/image-done'){

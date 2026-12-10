@@ -53,7 +53,12 @@ export async function processImage(env:ProductionEnv,plan:ImagePlan,op:Operation
  if(slot.state==='completed'&&slot.result)return done({illustrationKey:key});
  if(slot.state!=='created')return done();
  let generated;
- try{generated=await generateIllustration(source,plan.illustrate,{apiKey:env.OPENAI_API_KEY,model,maxOutputTokens:384},env.OPENAI_ILLUSTRATION_API_KEY||env.OPENAI_API_KEY);}
+ try{generated=await generateIllustration(source,plan.illustrate,{apiKey:env.OPENAI_API_KEY,model,maxOutputTokens:384},env.OPENAI_ILLUSTRATION_API_KEY||env.OPENAI_API_KEY,async retryReason=>{
+  try{
+   const retry=await op('illustration-reserve',{...identity,key,publisherChecks:usableEvidence,retryReason}) as {state:string};
+   return retry.state==='created';
+  }catch(error){if(budgetRejected(error))return false;throw error;}
+ });}
  catch(error){
   console.warn(JSON.stringify({event:'editorial_illustration_skipped',reason:error instanceof EditorialModelError?error.kind:'invalid_or_timeout'}));
   return done();
