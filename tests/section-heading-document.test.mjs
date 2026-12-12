@@ -38,7 +38,11 @@ test('saved editions get clickable section titles immediately without republishi
    const response=await worker.fetch(new Request('https://reader.example/'+query),env);
    assert.equal(response.status,200);
    assert.equal(response.headers.get('X-Edition-Version'),version);
-   assert.equal(await response.text(),current);
+   const markup=await response.text();
+   for(const name of new Set(edition.stories.slice(8).filter(s=>s.placement==='section').map(s=>s.category))){
+    assert.ok(markup.includes('<h2 class="section-heading"><a href="/section/'+name.toLowerCase()+'">'+name+'</a></h2>'),name);
+   }
+   assert.doesNotMatch(markup,/data-section=|href="#desk-/);
   }
   assert.deepEqual(reads,[{}, {date:'2024-01-01'}]);
   assert.deepEqual(publication,before);

@@ -1312,3 +1312,73 @@ test('actionable visual rejection permits one separately budgeted retry and publ
   }finally{globalThis.fetch=old;}
  }
 });
+
+test('production reader serves published stories and keeps private feedback out of the publisher', async () => {
+ const workerPath = path.join(dir, 'production-reader.mjs');
+ await build({entryPoints:['worker/production.ts'], outfile:workerPath, bundle:true, format:'esm',
+   platform:'browser', external:['cloudflare:workers']});
+ const mf = new Miniflare(convertV4MiniflareOptions({
+   rootPath:dir, modules:true, scriptPath:workerPath, compatibilityDate:'2026-05-15',
+   compatibilityFlags:['nodejs_compat'], durableObjects:{NEWSROOM:{className:'Newsroom',useSQLite:true}},
+   bindings:{MUTATIONS_ENABLED:'true', LIVE_FETCH_ENABLED:'false', SCHEDULE_ENABLED:'false'},
+ }));
+ try {
+   const origin = 'https://reader.example';
+   const get = route => mf.dispatchFetch(origin + route);
+   const ns = await mf.getDurableObjectNamespace('NEWSROOM');
+   const publisher = ns.get(ns.idFromName('production-v1'));
+   const post = (stub, op, args) => stub.fetch('https://internal/' + op, {
+     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(args),
+   });
+   const s = {call:async (op,args={}) => {
+     const response = await post(publisher,op,args);
+     const value = await response.json();
+     assert.ok(response.ok, value.error);
+     return value;
+   }};
+   const fixture = snapshot(await s.call('root'));
+   await s.call('snapshot',{snapshot:fixture});
+   for (const row of fixture.selectedStories) await s.call('stage', await author(s,fixture,row));
+   await s.call('validate',{generatedAt:fixture.generatedAt});
+   const {version} = await s.call('publish',{generatedAt:fixture.generatedAt});
+   const before = await s.call('root');
+   const date = fixture.generatedAt.slice(0,10), id = fixture.selectedStories[0].id;
+   for (const route of ['/', '/section/technology', '/discussion', '/show', '/ask', '/launch', '/weekend',
+     '/archive', '/archive/'+date, '/subscribe', '/about', '/saved', '/story/'+id,
+     '/search?q=fictional&from='+date, '/?date='+date]) {
+     const response = await get(route);
+     assert.equal(response.status,200,route);
+     assert.equal(response.headers.get('X-Edition-Version'), version);
+     assert.match(response.headers.get('Content-Security-Policy'), /script-src 'self'/);
+     const html = await response.text();
+     assert.match(html, /<main id="content">/);
+     assert.match(html, /href="\/saved"/);
+     assert.doesNotMatch(html, /Original site|chatgpt\.site|Headlines only|More discussions|Next Edition|Catch up|Mark as caught up|\/developing-news|\/briefing/i);
+     if (route.startsWith('/search')) assert.ok(html.includes('href="/story/'+id+'"'));
+     if (route === '/story/'+id) assert.match(html, /<section id="comments"/);
+   }
+   const rss = await (await get('/feed.xml')).text();
+   assert.ok(rss.includes('https://hackertimes.ca/story/'+id));
+   assert.equal((await get('/card/'+id+'.png')).headers.get('Content-Type'), 'image/png');
+   const secret = 'Fictional correction in the private queue.';
+   const submit = (changes={}, source=origin) => mf.dispatchFetch(origin+'/api/report', {
+     method:'POST', headers:{origin:source}, body:new URLSearchParams({id,reason:secret,...changes}),
+   });
+   assert.equal((await submit({}, 'https://other.example')).status,403);
+   assert.equal((await submit({reason:'short'})).status,400);
+   assert.equal((await submit({reason:'x'.repeat(9000)})).status,413);
+   assert.equal((await submit({id:'9999999'})).status,404);
+   assert.equal((await submit()).status,200);
+   assert.equal((await submit()).status,429);
+   const inbox = ns.get(ns.idFromName('reader-corrections-v1'));
+   assert.equal((await post(inbox,'root',{})).status,404);
+   assert.equal((await post(publisher,'report',{id,reason:secret})).status,400);
+   for (const route of ['/api/report','/report','/reader-story','/reader-search','/api/developing-news']) {
+     assert.equal((await get(route)).status,404);
+   }
+   for (const route of ['/api/edition', '/story/'+id, '/search?q=private']) {
+     assert.ok(!(await (await get(route)).text()).includes(secret));
+   }
+   assert.deepEqual(await s.call('root'),before);
+ } finally { await mf.dispose(); }
+});

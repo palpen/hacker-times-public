@@ -1,0 +1,201 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {runInNewContext} from 'node:vm';
+import {build} from 'esbuild';
+
+// Exercise the actual browser bytes after bundling the Worker. No custom
+// extension, text or file loader should be necessary for these imports.
+const bundle = await build({
+  entryPoints:['lib/reader/assets.mjs'],bundle:true,platform:'browser',
+  format:'esm',target:'es2022',minify:true,write:false,
+});
+const moduleURL = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64');
+const {readerAsset} = await import(moduleURL);
+const request = (path,opts) => new Request('https://example.com' + path,opts);
+const client = await readerAsset(request('/reader.js?v=13')).text();
+const theme = await readerAsset(request('/theme.js')).text();
+
+test('production serves only the requested reader resources and reuses the licensed masthead',async()=>{
+  const resources = new Map([
+    ['/reader.js','text/javascript'], ['/theme.js','text/javascript'], ['/paper.css','text/css'],
+    ['/masthead.woff2','font/woff2'], ['/font-license','text/plain'], ['/art/listening.webp','image/webp'],
+  ]);
+  for(const [path,type] of resources) {
+    const response=readerAsset(request(path+'?v=1'));
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type').split(';')[0],type);
+    assert.equal(response.headers.get('x-content-type-options'),'nosniff');
+    assert.equal(readerAsset(request(path,{method:'HEAD'})).body,null);
+    assert.equal(readerAsset(request(path,{method:'POST'})).status,405);
+    const etag=response.headers.get('etag');
+    if(etag) assert.equal(readerAsset(request(path,{headers:{'if-none-match':etag}})).status,304);
+    const body=Buffer.from(await response.arrayBuffer());
+    assert.ok(body.byteLength>0);
+    if(path==='/masthead.woff2')assert.deepEqual(body,readFileSync('public/fonts/ManufacturingConsent-HackerTimes.woff2'));
+    if(path==='/font-license')assert.deepEqual(body,readFileSync('public/fonts/OFL-ManufacturingConsent.txt'));
+    if(path==='/art/listening.webp') {
+      const hash = '8ff30d90ef95200fc933747480b9316df82fa65740756bbbb335159139052aa3';
+      assert.equal(createHash('sha256').update(body).digest('hex'),hash);
+      assert.equal(etag,'"'+hash.slice(0,16)+'"');
+      assert.equal(response.headers.get('cache-control'),'public, max-age=86400');
+      assert.deepEqual(Buffer.from(await readerAsset(request(path)).arrayBuffer()),body);
+    }
+    if(path==='/paper.css') {
+      assert.match(body.toString(),/url\(\/masthead\.woff2\)/);
+      assert.match(body.toString(),/@media print/);
+    }
+  }
+  for(const path of ['/','/foo/reader.js','/story/123','/reader-assets/reader.js','/favicon.svg','/art/lead.webp','/listening.webp']){
+    assert.equal(readerAsset(request(path)),null);
+  }
+});
+
+test('the existing production theme remains available when no local reader theme is set',()=>{
+  const documentElement={dataset:{}};
+  runInNewContext(theme,{
+    document:{documentElement},localStorage:{getItem:k=>k==='hacker-times-theme'?'dark':null},
+  });
+  assert.equal(documentElement.dataset.theme,'dark');
+});
+
+test('a previous headlines-only preference cannot hide the paper or its comments',()=>{
+  const storage=new Map([['ht.theme','dark'],['ht.compact','true']]);
+  const classes=new Set();
+  const documentElement={dataset:{},classList:classes};
+  runInNewContext(theme,{
+    document:{documentElement},localStorage:{getItem:k=>storage.get(k)}
+  });
+  assert.equal(documentElement.dataset.theme,'dark');
+  assert.equal(classes.has('compact'),false);
+});
+
+test('existing bookmarks render on Saved stories without legacy timelines',()=>{
+  const state={saved:{42:{id:42,headline:'News & views',publisher:'Paper',category:'Culture'}},
+    following:{a:{id:'a',title:'Former timeline'}}};
+  const nodes={
+    '#issue':{textContent:JSON.stringify({stories:[],front:[]})},'#personal':{},
+    '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+    '#menu-panel':{},'#quick-search':{},'#theme':{}
+  };
+  const document={querySelector:s=>nodes[s]??null,querySelectorAll:()=>[],addEventListener(){}};
+  runInNewContext(client,{
+    window:new EventTarget(),document,location:{pathname:'/saved'},localStorage:{getItem:()=>JSON.stringify(state)}
+  });
+  const html=nodes['#personal'].innerHTML;
+  assert.ok(html.includes('<a href="/story/42">News &amp; views</a>'));
+  assert.ok(html.includes('data-save="42"'));
+  assert.doesNotMatch(html,/Former timeline|Following|developing-news|data-follow/);
+});
+
+test('scrolling to the visible front-page footer advances only tracked reading progress',()=>{
+  const issue={timestamp:20,front:[2,3],stories:[{id:2,comments:9},{id:3,comments:5}]};
+  const previous={base:{time:10,front:[1]},opened:{2:11},saved:{1:{id:1}},
+    discussions:{2:4,6:3},following:{a:{id:'a',at:7},c:{id:'c',at:8}}};
+  const key='ht.reader.v1',storage=new Map([[key,JSON.stringify(previous)]]);
+  const localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
+  const window=Object.assign(new EventTarget(),{innerHeight:800,scrollY:0});
+  const nodes={
+    '#issue':{textContent:JSON.stringify(issue)},
+    '#footer':{getBoundingClientRect:()=>({top:1800-window.scrollY})},
+    '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+    '#menu-panel':{},'#quick-search':{},'#theme':{}
+  };
+  const document={visibilityState:'visible',querySelector:s=>nodes[s]??null,querySelectorAll:()=>[],addEventListener(){}};
+  runInNewContext(client,{
+    window,document,location:{pathname:'/'},localStorage,AbortSignal,fetch:async()=>Response.json({})
+  });
+  const progress=()=>JSON.parse(storage.get(key));
+  const scroll=y=>{window.scrollY=y;window.dispatchEvent(new Event('scroll'))};
+  assert.deepEqual(progress(),previous);
+  scroll(1000);
+  assert.deepEqual(progress(),previous);
+  document.visibilityState='hidden';
+  scroll(1050);
+  assert.deepEqual(progress(),previous);
+  const saved={...previous.saved,8:{id:8}};
+  storage.set(key,JSON.stringify({...previous,saved})); // Bookmarked in another tab.
+  document.visibilityState='visible';
+  scroll(1100);
+  assert.deepEqual(progress(),{...previous,saved,base:{time:20,front:[2,3],done:true},
+    discussions:{2:9,6:3}});
+});
+
+test('a focused thread survives startup and a correction uses a same-origin form request',async()=>{
+  const discussion={innerHTML:'Freshly rendered reply tree'};
+  const nodes={
+    '#issue':{textContent:JSON.stringify({stories:[{id:42,comments:32}],front:[42]})},
+    '#comments':{dataset:{id:42},hasAttribute:key=>key==='data-focused'},
+    '#discussion':discussion, '#comments h2':{}, '.thread-root':{},
+    '[data-refresh]':{},'#correction':{},'#toast':{},
+    '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+    '#menu-panel':{},'#quick-search':{},'#theme':{},
+  };
+  let click, copied;
+  const document={querySelector:s=>nodes[s]??null,querySelectorAll:()=>[],addEventListener(type,fn){if(type==='click')click=fn}};
+  const requests=[];
+  const fetch=async(url,options)=>{
+    requests.push([url,options]);
+    return Response.json({message:'Thank you'});
+  };
+  const storage=new Map();
+  const location={origin:'https://reader.example',pathname:'/story/42',search:'?thread=56&extra=1',reload() { this.reloaded=true }};
+  runInNewContext(client,{
+    window:new EventTarget(),document,location,fetch,URLSearchParams,
+    navigator:{clipboard:{async writeText(value){copied=value}}},setTimeout(){},clearTimeout(){},
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
+    IntersectionObserver:class {observe(){}},
+    FormData:class {constructor(form){return form.fields}},
+  });
+  assert.equal(requests.length,0);
+  assert.equal(discussion.innerHTML,'Freshly rendered reply tree');
+  nodes['[data-refresh]'].onclick();
+  assert.equal(location.reloaded,true);
+  await click({target:{closest:()=>({matches:selector=>selector==='.share'})}});
+  assert.equal(copied,'https://reader.example/story/42?thread=56#comments');
+  assert.equal(nodes['#toast'].textContent,'Thread link copied');
+  const output={},button={};
+  const form={
+    action:'https://example.com/api/report',
+    fields:[['id','42'],['reason','Wrong date']],
+    querySelector:sel=>sel==='output'?output:button,
+    reset(){this.resetCalled=true},
+  };
+  await nodes['#correction'].onsubmit({preventDefault(){},target:form});
+  assert.equal(requests.length,1);
+  const [url,options]=requests[0];
+  assert.equal(url,form.action);
+  assert.equal(options.method,'POST');
+  assert.equal(options.referrerPolicy,'same-origin');
+  assert.equal(options.mode,'same-origin');
+  assert.equal(String(options.body),'id=42&reason=Wrong+date');
+  assert.equal(output.textContent,'Thank you');
+  assert.equal(button.disabled,false);
+  assert.equal(form.resetCalled,true);
+});
+
+test('legacy dated homepages load matching highlights without changing current reading progress',async()=>{
+  const requests=[], saved=[];
+  const panel={hidden:true}, picks={dataset:{loadPicks:''},closest:()=>panel};
+  const nodes={
+    '#issue':{textContent:JSON.stringify({stories:[{id:42}],front:[42]})},
+    '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+    '#menu-panel':{},'#quick-search':{},'#theme':{},
+    '#footer':{getBoundingClientRect:()=>({top:100})},
+  };
+  const document={visibilityState:'visible',querySelector:s=>nodes[s]??null,
+    querySelectorAll:s=>s==='[data-load-picks]'?[picks]:[],addEventListener(){}};
+  const window=Object.assign(new EventTarget(),{innerHeight:800,scrollY:1000});
+  runInNewContext(client,{
+    window,document,location:{pathname:'/',search:'?date=2026-12-01'},URLSearchParams,AbortSignal,
+    localStorage:{getItem:()=>JSON.stringify({discussions:{42:13}}),setItem:(...args)=>saved.push(args)},
+    fetch:async url=>{requests.push(url);return Response.json({body:'Matching highlights'})},
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  window.dispatchEvent(new Event('scroll'));
+  assert.deepEqual(requests,['/api/exchanges?date=2026-12-01']);
+  assert.equal(panel.hidden,false);
+  assert.equal(picks.innerHTML,'Matching highlights');
+  assert.deepEqual(saved,[]);
+});

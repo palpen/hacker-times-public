@@ -4,7 +4,7 @@
 
 [![Hacker Times front page, captured November 14, 2026](docs/images/hacker-times-front-page.jpg)](https://hackertimes.ca/)
 
-For the independent Cloudflare reader and publisher, start with [PRODUCTION_BACKEND.md](PRODUCTION_BACKEND.md), [CLOUDFLARE_SCHEDULE.md](CLOUDFLARE_SCHEDULE.md), and the [Sites/Cloudflare reader parity review](READER_PARITY.md). The standalone `worker/production.ts` exposes read-only reader routes; the managed Sites authentication instructions below describe the separate `worker/index.ts` runtime.
+The production site runs [`worker/production.ts`](worker/production.ts). It renders published editions with the [reader](lib/reader/routes.mjs) and accepts private correction reports. See the [production reader review guide](PRODUCTION_BACKEND.md#reviewing-the-production-reader) and [release runbook](CLOUDFLARE_SCHEDULE.md). The managed Sites instructions below apply to the separate `worker/index.ts` runtime.
 
 A newspaper-style reader with bounded Hacker News collection, editorial publication, topic desks, archives and discussion highlights. Built on Vinext and Cloudflare Workers.
 
@@ -15,14 +15,6 @@ This sanitized development snapshot contains fictional demo editions, no publish
 No license for the original project code is asserted. See `THIRD_PARTY_NOTICES.md` for retained component notices.
 
 The hosting manifest intentionally has no `project_id`. Register and configure your own new Site, keep runtime owner configuration private, and leave mutation enablement off until authentication and storage are verified. The empty migration seed manifest is deliberate; existing production retirement state must never be reset using this demo.
-
-## Parallel reader
-
-The [parallel edition](https://hacker-times-next.pspenano.chatgpt.site/) runs a separate
-Worker. Its [source and setup instructions](parallel-reader/README.md) live in
-`parallel-reader/`. The reader fetches published editions from the public API and
-keeps its own archive and discussion cache. The production workflows at the root
-of this repository do not deploy the parallel reader.
 
 ## Production releases
 

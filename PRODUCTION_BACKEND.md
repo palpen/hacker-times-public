@@ -1,13 +1,12 @@
 # Independent Cloudflare backend
 
-This is an implementation for local verification and approved default-off staging,
-**not an enabled live publisher**. The existing synthetic preview (`worker/independent.ts` and
-`vite.cloudflare.config.ts`) is unchanged.
+The scheduled release uses `wrangler.scheduled.jsonc`. The paused configuration is
+`wrangler.production.jsonc`. The separate synthetic preview uses `worker/independent.ts`.
 
 ## Architecture
 
-`worker/production.ts` is the sole public entry. It serves the pre-rendered reader
-and immutable edition archives, exposes the bounded sanitized HN comments client,
+`worker/production.ts` is the public entry. It renders the published edition and
+archives, handles private correction submissions, serves bounded HN comment reads,
 and permanently rejects the removed public `/admin` and `/admin/*` routes with 404. It does not trust the
 managed-Sites `oai-*` headers or forward them to a legacy writer. No legacy edition,
 HTML fallback, lead-seed manifest, or managed editor is bundled.
@@ -18,6 +17,67 @@ source evidence, individual staged articles, validation fingerprints, and immuta
 HTML/edition versions. Chunked JSON avoids the KV per-value size limit. Publication
 and its ledger update occur in one storage transaction. No old state is imported.
 Missing initialized authority fails closed; there is no reset endpoint.
+
+## Reviewing the production reader
+
+Start in [worker/production.ts](worker/production.ts) and follow `readerRoute` into
+[lib/reader/routes.mjs](lib/reader/routes.mjs). The root, topic pages, archive,
+story pages and RSS all read the production Newsroom. Existing editions get the new
+layout without rewriting saved HTML or changing the publication version. The JSON
+edition, archive, original comments API, health endpoints and image routes retain
+their existing contracts. No separate host, new binding, D1 migration, API key or
+demo snapshot is required.
+
+Use Node 24 from the repository root. The first test command exercises the
+production Worker in local workerd with a fictional edition and temporary SQLite.
+The second command also runs publisher, release and recovery checks.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+node --test --test-name-pattern="production reader serves" tests/production-backend.test.mjs
+node --test tests/*.test.mjs
+node scripts/validate-scheduled-config.mjs
+node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.scheduled.jsonc
+```
+
+- Compare `/` with `/api/edition` using the same `X-Edition-Version`. Check a
+  retained date at `/?date=YYYY-MM-DD` and `/archive/YYYY-MM-DD`. The reader
+  keeps bookmarks, theme and progress on the device. A dated edition never
+  advances progress for the current front page.
+- In [archive.ts](lib/reader/archive.ts), publication adds a story lookup by HN
+  ID and a compact daily list inside the existing transaction. Search uses the
+  most recent publication on each of the 31 retained dates. Reading older
+  editions through search or lookup can populate derived indexes from previously
+  published records. Indexing never reads unpublished drafts. New story links
+  continue to resolve after the story rotates out of the daily archive.
+- The front page renders without waiting for HN. A cold browser requests
+  `/api/exchanges` for highlighted comments. [discussion.mjs](lib/reader/discussion.mjs)
+  examines the ten stories with the most comments. A featured top-level comment
+  needs at least 20 visible replies, three direct replies and ten other authors.
+  A selection is cached for ten minutes. Opening a reply count refreshes that
+  branch against HN and Algolia before rendering `/story/ID?thread=COMMENT#comments`.
+  Run the two optional live checks with `LIVE_HN=1 node --test tests/reader-discussion.test.mjs tests/reader-focus.test.mjs`.
+- The production origin for feed links and social previews is `https://hackertimes.ca`.
+  The listening illustration applies only to its matching submission and publisher
+  URL, and only when there is no published image. Generated artwork and raster
+  font data are isolated in `listening.mjs` and `card-glyphs.mjs`.
+- Only same-origin form submissions to `POST /api/report` can add feedback.
+  The Worker requires mutations to be enabled and verifies that the story is
+  published. The `reader-corrections-v1` instance of the existing Newsroom
+  namespace stores reports in its own SQLite table, `reader_reports`. Review
+  records privately using authorized Cloudflare storage access. Remove handled
+  reports after review. The queue rejects duplicates, limits each story to 20
+  reports per 24 hours and stops at 1,000 pending reports. The public API cannot
+  retrieve reports, change copy or request publication.
+- The Developing News tracker is disabled. Existing story URLs under
+  `/developing-news` redirect to the front page. The binding, saved data and
+  migration history remain intact.
+
+Merging to `main` starts the existing production release. For a rollback, revert
+the merge through the normal reviewed release workflow. No restoration of the
+publication database is needed.
+
+## Publication policy
 
 Balanced lead scoring and complete month/section selection reuse existing pure
 policy functions. Candidate collection pins the complete metadata selection before
@@ -441,7 +501,7 @@ The regression suite covers both unchanged name punctuation and rejecting a
 second real sentence, plus no-cost draft reuse through the runner.
 
 
-## Reader parity update
+## Earlier reader parity update
 
 See [READER_PARITY.md](READER_PARITY.md) for the complete comparison and release boundary. After all required articles are staged, the automatic runner now collects the existing Sites v4 discussion highlights in six resumable four-thread checkpoints. Each checkpoint performs at most 24 upstream reads outside storage transactions. The final immutable snapshot is validated with the edition before atomic publication; readers and archives never recollect it. Partial/unavailable comment results remain explicit and do not alter story selection. Publisher metadata is preserved, and generated newspaper decks reuse the authored compact sentence without an extra model call. Automated image review and a protected publishing dashboard remain deferred.
 
