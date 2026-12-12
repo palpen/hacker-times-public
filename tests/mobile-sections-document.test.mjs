@@ -42,7 +42,14 @@ test('current and retained editions get one mobile stylesheet and reader without
    const response=await worker.fetch(new Request('https://reader.example'+route),env);
    assert.equal(response.status,200);
    assert.equal(response.headers.get('X-Edition-Version'),version);
-   assert.equal(await response.text(),currentReader);
+   const markup=await response.text();
+   assert.equal((markup.match(/<link rel="stylesheet" href="\/paper\.css\?/g)||[]).length,1);
+   assert.equal((markup.match(/<script src="\/reader\.js\?/g)||[]).length,1);
+   assert.match(markup,/<nav class="navigation" aria-label="Main">/);
+   assert.ok(!markup.includes(oldPaper));
+   const model=JSON.parse(markup.match(/id="issue">([^<]+)<\/script>/)[1]);
+   assert.equal(model.timestamp,edition.generatedAt);
+   assert.equal(model.front[0],edition.stories[0].id);
   }
   for(const [asset,contentType] of [[editionAssets.mobileSectionsCss,'text/css; charset=utf-8'],[editionAssets.mobileSectionsJs,'text/javascript; charset=utf-8']]){
    const response=await worker.fetch(new Request('https://reader.example'+asset),env);
@@ -56,7 +63,9 @@ test('current and retained editions get one mobile stylesheet and reader without
   }
   const api=await worker.fetch(new Request('https://reader.example/api/edition'),env);
   assert.deepEqual(await api.json(),{...edition,publicationVersion:version,persisted:true});
-  assert.deepEqual(reads,[{}, {date:'2024-01-01'}, {}]);
+  const dated=await worker.fetch(new Request('https://reader.example/api/edition?date=2024-01-01'),env);
+  assert.deepEqual(await dated.json(),{...edition,publicationVersion:version,persisted:true});
+  assert.deepEqual(reads,[{}, {date:'2024-01-01',reader:true}, {}, {date:'2024-01-01'}]);
   assert.deepEqual(publication,before);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

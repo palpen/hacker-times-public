@@ -7,10 +7,16 @@ ChatGPT Sites retired after the replacement is verified. The intended reader is
 
 ## Scheduled deployment
 
-`wrangler.scheduled.jsonc` enables the existing guarded publisher and installs
-one Cloudflare cron, `*/30 * * * *` (every hour at :00 and :30 UTC). Durable Object
-alarms continue a selected edition between ticks. This is a refresh attempt
-cadence, not a guarantee that an incomplete or blocked edition will publish.
+`wrangler.scheduled.jsonc` enables the guarded publisher and configures one
+Cloudflare cron, `*/30 * * * *`, at 00 and 30 minutes past each UTC hour.
+`Newsroom` alarms continue a selected edition between ticks. The publisher
+keeps serving the previous edition until a complete one passes validation.
+
+Developing News is retired. The scheduled handler no longer sends a tick to
+that tracker. Both the scheduled and paused configurations pin
+`DEVELOPING_NEWS_ENABLED` to `"false"`, so any pending tracker alarm exits
+without starting another assessment. The binding and migration history remain
+in place for older discussion links. See [Developing News](DEVELOPING_NEWS.md).
 
 The account, Worker, `Newsroom` binding, `production-v1` singleton and migration
 history are unchanged. Complete-selection validation,
@@ -47,12 +53,13 @@ so the deployment token needs no DNS/zone read access.
 
 ### Pause and resume automatic publishing
 
-Run **Pause automatic publishing** from `main` to set all seven live flags off and
-remove cron. Readers continue serving the saved edition and archives. Run
-**Resume automatic publishing** from `main` to restore the seven flags and the one
-`*/30 * * * *` cron. These are live production controls, not a staging environment.
-They validate and deploy the selected main commit as well as changing the schedule.
-Resume restarts the existing pending work; it does not clear safety holds or history.
+Run **Pause automatic publishing** from `main` to disable the six publisher
+flags and editorial illustrations and remove cron. Readers continue serving
+the saved edition and archives. Run **Resume automatic publishing** from
+`main` to restore the six flags, the configured illustration setting and the
+`*/30 * * * *` cron. Developing News stays off in both modes. These controls
+validate and deploy the selected main commit to production as well as changing
+the schedule. Resume continues pending work and preserves safety holds and history.
 
 Both controls preserve the account, Worker, Durable Object, migration history,
 remote secrets and custom-domain bindings. They upload and activate an exact Worker

@@ -1,14 +1,10 @@
 import {WorkerEntrypoint} from 'cloudflare:workers';
-import {developingRoute,developingList,developingRequest} from '../lib/developing-news/routes';
-import {withDevelopingNews} from '../lib/developing-news/render';
+import {developingRequest} from '../lib/developing-news/routes';
 export {DevelopingNews} from '../lib/developing-news/tracker';
+import {readerRoute} from '../lib/reader/routes.mjs';
+import {report} from '../lib/reader/corrections';
 import {assetResponse} from '../lib/asset-response';
 import {secureResponse,RequestError} from '../lib/security';
-import {withSubmissionAges} from '../lib/submission-age-document';
-import {withFooterTimestamp} from '../lib/footer-timestamp';
-import {withSectionHeadingLinks} from '../lib/section-heading-document';
-import {withMobileSections} from '../lib/mobile-sections-document';
-import {withCurrentDiscussionReader} from '../lib/discussion-reader-document';
 import {createCommentsService} from '../lib/comments-core';
 import type {ProductionEnv,Publication} from '../lib/production/types';
 import {observeRun} from '../lib/production/run-log';
@@ -37,10 +33,9 @@ const worker={
    // Return before reading headers/body or touching the private namespace.
    let decodedPath=path;try{decodedPath=decodeURIComponent(path);}catch{/* Invalid paths are not admin routes. */}
    if(decodedPath==='/admin'||decodedPath.startsWith('/admin/'))return secureResponse(new Response(request.method==='HEAD'?null:'Not found',{status:404,headers:{'Cache-Control':'no-store'}}));
+    if(path==='/api/report'&&request.method==='POST')return secureResponse(await report(request,env));
     if(!['GET','HEAD'].includes(request.method))throw new RequestError('Method not allowed',405);
-    const developing=await developingRoute(request,env);
-    if(developing)response=developing;
-    else if(path==='/healthz')response=Response.json({mode:'production',publicationEnabled:env.PUBLICATION_ENABLED==='true',scheduleEnabled:env.SCHEDULE_ENABLED==='true',editorialIllustrationEnabled:env.EDITORIAL_ILLUSTRATION_ENABLED==='true'});
+    if(path==='/healthz')response=Response.json({mode:'production',publicationEnabled:env.PUBLICATION_ENABLED==='true',scheduleEnabled:env.SCHEDULE_ENABLED==='true',editorialIllustrationEnabled:env.EDITORIAL_ILLUSTRATION_ENABLED==='true'});
     else if(path==='/readyz')response=await readinessResponse(env);
     else if(/^\/images\/[a-f0-9]{64}$/.test(path)){
      const hash=path.slice('/images/'.length),asset=await call(env,'image',{hash}) as ImageAsset;
@@ -48,16 +43,15 @@ const worker={
      response=request.headers.get('if-none-match')===headers.ETag?new Response(null,{status:304,headers}):new Response(Uint8Array.from(atob(asset.base64),x=>x.charCodeAt(0)),{headers});
     }
     else if(path==='/api/archive')response=Response.json(await call(env,'archive'));
-    else if(path==='/'||path==='/api/edition'){
+    else if(path==='/api/edition'){
      const date=url.searchParams.get('date');if(date&&!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new RequestError('Invalid date');
      const p=await call(env,'edition',date?{date}:{}) as Publication;
-     const html=path==='/'?withCurrentDiscussionReader(withMobileSections(withSectionHeadingLinks(withFooterTimestamp(withSubmissionAges(p.html,p.edition))))):'';
-     response=path==='/'?new Response(env.DEVELOPING_NEWS?withDevelopingNews(html,date?null:await developingList(env),!date):html,{headers:{'Content-Type':'text/html; charset=utf-8'}}):Response.json({...p.edition,publicationVersion:p.version,persisted:true});
+     response=Response.json({...p.edition,publicationVersion:p.version,persisted:true});
      response.headers.set('X-Edition-Version',p.version);response.headers.set('Cache-Control','no-store');
     }else if(path==='/api/comments'){
      enabled(env.LIVE_FETCH_ENABLED,'Live comments');
      response=await comments(request,env as Cloudflare.Env);
-    }else response=assetResponse(request)??new Response('Not found',{status:404});
+    }else response=assetResponse(request)??await readerRoute(request,env)??new Response('Not found',{status:404});
    if(request.method==='HEAD')response=new Response(null,{status:response.status,headers:response.headers});
    return secureResponse(response);
   }catch(error){return secureResponse(Response.json({error:error instanceof RequestError?error.message:'Service unavailable; the prior edition has not been replaced'},{status:error instanceof RequestError?error.status:503}));}
@@ -66,7 +60,6 @@ const worker={
   // All live switches default off. Without explicit automatic editorial opt-in,
   // this only pins a metadata batch. Completed stages survive interrupted runs.
   if(env.SCHEDULE_ENABLED!=='true'||env.MUTATIONS_ENABLED!=='true'||env.LIVE_FETCH_ENABLED!=='true')return;
-  if(env.DEVELOPING_NEWS_ENABLED==='true')ctx.waitUntil(developingRequest(env,'/tick','POST').catch(()=>new Response('Deferred')));
   ctx.waitUntil(observeRun('cron',async()=>{
    const slot=String(Math.floor(event.scheduledTime/(30*60_000)));
    const claimed=await call(env,'schedule',{slot}) as {claimed:boolean};if(!claimed.claimed)return {checkpoint:'deduplicated'};

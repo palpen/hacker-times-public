@@ -1,3 +1,4 @@
+import {CorrectionInbox, inboxName} from '../reader/corrections';
 import type {Story} from '../contracts';
 import {editionLimits} from '../contracts';
 import {validateEdition} from '../news';
@@ -10,6 +11,7 @@ import {editorialRequestKey,editorialResolutionKey,leadEvidenceIdentity,settleMo
 import {digest,readBlob,writeBlob,equivalent,type Store} from './storage';
 import {isProviderOverload,parseModelFailureDetails,MAX_EDITORIAL_ATTEMPTS} from './editorial-model';
 import {ArchiveCopies} from './archived-copy';
+import {ReaderArchive} from '../reader/archive';
 import {publisherFeedUrl} from './publisher-feed';
 import {runEdition} from './runner';
 import {observeRun} from './run-log';
@@ -113,8 +115,15 @@ async function checkedEdition(store:Store,s:Snapshot,root:Root){
 // Only reachable through the private namespace binding. Public requests never
 // forward editorial operations; the scheduler and alarm workflow use them internally.
 export class Newsroom {
+ private inbox?:CorrectionInbox;
  private archiveCopies=new ArchiveCopies();
+ private readerArchive!:ReaderArchive;
  constructor(private state:DurableObjectState,private env?:ProductionEnv){
+  if(state.id && env?.NEWSROOM && state.id.equals(env.NEWSROOM.idFromName(inboxName))){
+   this.inbox=new CorrectionInbox(state.storage.sql,env.MUTATIONS_ENABLED==='true');
+   return;
+  }
+  this.readerArchive=new ReaderArchive(state.storage.sql);
   state.blockConcurrencyWhile(async()=>{await state.storage.transaction(async tx=>{
    const exists=await tx.get('initialized');if(exists){await rootAt(tx);return;}
    if(await readBlob(tx,'root'))throw Error('Unrecognized root; refusing implicit reset');
@@ -123,13 +132,14 @@ export class Newsroom {
  }
  private automatic(){return this.env?.SCHEDULE_ENABLED==='true'&&this.env?.AUTO_EDITORIAL_ENABLED==='true'&&this.env?.MUTATIONS_ENABLED==='true'&&this.env?.LIVE_FETCH_ENABLED==='true';}
  async alarm(){
-  if(!this.automatic())return;
+  if(this.inbox||!this.automatic())return;
   // runEdition's fenced lease and reservation ledger make alarm retries safe.
   // An uncertain provider request is never sent a second time.
   await observeRun('alarm',()=>runEdition(this.env!,request=>this.fetch(request)));
  }
  async fetch(request:Request):Promise<Response>{
   try {
+   if(this.inbox)return await this.inbox.submit(request);
    const path=new URL(request.url).pathname;
    if(request.method!=='POST')return new Response('Method not allowed',{status:405});
    const args=await jsonBody(request,editionLimits.payloadBytes);
@@ -198,11 +208,19 @@ export class Newsroom {
     }
     if(path==='/root')return root;
     if(path==='/edition'){
-     const version=typeof args.version==='string'&&/^e-[a-f0-9]{24}$/.test(args.version)?args.version:typeof args.date==='string'?root.archives[args.date]:root.version;
+     let version:string|undefined=root.version;
+     if(typeof args.version==='string'&&/^e-[a-f0-9]{24}$/.test(args.version))version=args.version;
+     else if(typeof args.date==='string'){
+      version=root.archives[args.date];
+      if(!version&&args.reader===true)version=await this.readerArchive.datedVersion(tx,root,args.date);
+     }
      if(!version||version==='empty')throw new RequestError('No published edition',404);
      const p=await readBlob<Publication>(tx,'version/'+version);if(!p)throw new RequestError('Published edition missing',503);return p;
     }
-    if(path==='/archive')return {dates:Object.keys(root.archives).sort().reverse(),publicationVersion:root.version};
+    if(path==='/archive')return {dates:args.reader===true?await this.readerArchive.dates(tx,root):Object.keys(root.archives).sort().reverse(),publicationVersion:root.version};
+    if(path==='/reader-story')return (await this.readerArchive.lookup(tx,root,[args.id]))[0]??null;
+    if(path==='/reader-stories')return this.readerArchive.lookup(tx,root,args.ids);
+    if(path==='/reader-search')return this.readerArchive.search(tx,root,args.q,args.options);
     if(path==='/image'){
      const hash=String(args.hash);
      if(!/^[a-f0-9]{64}$/.test(hash)||!await tx.get('published-image/'+hash))throw new RequestError('Image not found',404);
@@ -569,6 +587,7 @@ export class Newsroom {
      await writeBlob(tx,'version/'+version,publication);
      for(const story of edition.stories)if(story.image)await tx.put('published-image/'+imageHash(story.image),true);
      const archives=Object.fromEntries(Object.entries({...root.archives,[edition.editionDate!]:version}).sort(([a],[b])=>b.localeCompare(a)).slice(0,31));
+     await this.readerArchive.publish(tx,root,publication,archives);
      const next:Root={...root,revision:root.revision+1,version,generatedAt:at,previous:root.version==='empty'?undefined:root.version,archives,ledger:s.nextLedger};
      const audit=await lastRecovery(tx);
      if(audit&&!audit.replacement&&audit.basePublicationVersion===root.version&&at>=audit.recordedAt){

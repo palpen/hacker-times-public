@@ -14,6 +14,7 @@ const staging = readWorkflow('pause-publishing.yml');
 
 test('scheduled deployment preserves authority and caps while enabling one half-hour trigger', () => {
   assert.doesNotThrow(() => validateScheduledConfig(config));
+  assert.equal(config.vars.DEVELOPING_NEWS_ENABLED, 'false');
   assert.deepEqual(config.routes,[{pattern:'hackertimes.ca',custom_domain:true},{pattern:'www.hackertimes.ca',custom_domain:true}]);
   for (const mutate of [
     c => {c.name += '-reset';},
@@ -27,6 +28,9 @@ test('scheduled deployment preserves authority and caps while enabling one half-
     c => {c.vars.SCHEDULE_ENABLED = true;},
     c => {c.vars.EDITORIAL_ILLUSTRATION_ENABLED = 'yes';},
     c => {c.vars.PUBLICATION_ENABLED = 'false';},
+    c => {c.vars.DEVELOPING_NEWS_ENABLED = 'true';},
+    c => {c.vars.DEVELOPING_NEWS_ENABLED = false;},
+    c => {delete c.vars.DEVELOPING_NEWS_ENABLED;},
     c => {c.routes = [{pattern: 'fictional.example', custom_domain: true}];},
     c => {c.env = {production: {}};},
     c => {delete c.routes;},

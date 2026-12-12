@@ -52,7 +52,7 @@
     "PUBLICATION_ENABLED": "true",
     "SCHEDULE_ENABLED": "true",
     "EDITORIAL_ILLUSTRATION_ENABLED": "true",
-    "DEVELOPING_NEWS_ENABLED": "true"
+    "DEVELOPING_NEWS_ENABLED": "false"
   },
   "triggers": {
     "crons": [
