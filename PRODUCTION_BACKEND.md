@@ -25,8 +25,8 @@ Start in [worker/production.ts](worker/production.ts) and follow `readerRoute` i
 story pages and RSS all read the production Newsroom. Existing editions get the new
 layout without rewriting saved HTML or changing the publication version. The JSON
 edition, archive, original comments API, health endpoints and image routes retain
-their existing contracts. No separate host, new binding, D1 migration, API key or
-demo snapshot is required.
+their existing contracts. The Worker uses its existing bindings. There is no
+external demo dependency or separate database to provision.
 
 Use Node 24 from the repository root. The first test command exercises the
 production Worker in local workerd with a fictional edition and temporary SQLite.
@@ -44,12 +44,28 @@ node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.sc
   retained date at `/?date=YYYY-MM-DD` and `/archive/YYYY-MM-DD`. The reader
   keeps bookmarks, theme and progress on the device. A dated edition never
   advances progress for the current front page.
-- In [archive.ts](lib/reader/archive.ts), publication adds a story lookup by HN
-  ID and a compact daily list inside the existing transaction. Search uses the
-  most recent publication on each of the 31 retained dates. Reading older
-  editions through search or lookup can populate derived indexes from previously
-  published records. Indexing never reads unpublished drafts. New story links
-  continue to resolve after the story rotates out of the daily archive.
+- [The reader archive](lib/reader/archive.ts) uses two SQLite tables in the
+  publisher's existing Durable Object. Each publish updates the dated front
+  page in `reader_days` and retains the newest copy of each story per UTC date
+  in `reader_stories` in the same storage transaction. Replacing an issue keeps
+  earlier stories searchable. Search groups matching URLs and lists their dates.
+  Story links resolve by HN ID. Reader pages can access older editions after
+  the JSON archive rotates through its 31 days.
+- The first search or permalink lookup indexes published editions. Publishing
+  also indexes an unread legacy date before replacing or dropping its pointer.
+  The [reviewed history](lib/reader/archive-carryover.json) identifies the 31
+  public editions checked on December 12 and holds only nine additional public
+  story appearances from that day. Seven came from the public demo story index
+  and two from edition `e-f67c3429f369136e44c5d5e5`. These fill four missing IDs
+  and five missing dates. The import requires the stored version, date and
+  timestamp of `e-6489ac832577499d12546456`. It never writes a publication or
+  imports drafts, private reports or subscriber information. During the changeover
+  the index can follow validated links to earlier same-day publications, up to
+  48 per date. An absent historical version is never reconstructed as an edition.
+  Run `node --test tests/reader-archive.test.mjs` to check rollover and rollback.
+- Check that legacy `/?section=Software` and `/?q=SQLite` links redirect to
+  the matching topic and search. A missing story offers a link home and keeps
+  HTTP status 404.
 - The front page renders without waiting for HN. A cold browser requests
   `/api/exchanges` for highlighted comments. [discussion.mjs](lib/reader/discussion.mjs)
   examines the ten stories with the most comments. A featured top-level comment
@@ -58,15 +74,18 @@ node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.sc
   branch against HN and Algolia before rendering `/story/ID?thread=COMMENT#comments`.
   Run the two optional live checks with `LIVE_HN=1 node --test tests/reader-discussion.test.mjs tests/reader-focus.test.mjs`.
 - The production origin for feed links and social previews is `https://hackertimes.ca`.
-  The listening illustration applies only to its matching submission and publisher
-  URL, and only when there is no published image. Generated artwork and raster
+  A published image takes priority. AI stories about audio or vision can use the
+  labeled listening illustration when no image was published. Artwork and raster
   font data are isolated in `listening.mjs` and `card-glyphs.mjs`.
 - Only same-origin form submissions to `POST /api/report` can add feedback.
   The Worker requires mutations to be enabled and verifies that the story is
   published. The `reader-corrections-v1` instance of the existing Newsroom
-  namespace stores reports in its own SQLite table, `reader_reports`. Review
-  records privately using authorized Cloudflare storage access. Remove handled
-  reports after review. The queue rejects duplicates, limits each story to 20
+  namespace stores reports in its own SQLite table, `reader_reports`. Follow
+  [the private review workflow](docs/reader-corrections.md) to inspect reports,
+  publish a source-verified correction, longer summary or date through the
+  [approval list](lib/reader/approved-edits.mjs), and resolve one exact report.
+  Approved edits apply only to the reviewed story ID, source URL and summary.
+  The queue rejects duplicates, limits each story to 20
   reports per 24 hours and stops at 1,000 pending reports. The public API cannot
   retrieve reports, change copy or request publication.
 - The Developing News tracker is disabled. Existing story URLs under

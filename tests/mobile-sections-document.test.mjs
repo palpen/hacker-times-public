@@ -63,7 +63,9 @@ test('current and retained editions get one mobile stylesheet and reader without
   }
   const api=await worker.fetch(new Request('https://reader.example/api/edition'),env);
   assert.deepEqual(await api.json(),{...edition,publicationVersion:version,persisted:true});
-  assert.deepEqual(reads,[{}, {date:'2024-01-01'}, {}]);
+  const dated=await worker.fetch(new Request('https://reader.example/api/edition?date=2024-01-01'),env);
+  assert.deepEqual(await dated.json(),{...edition,publicationVersion:version,persisted:true});
+  assert.deepEqual(reads,[{}, {date:'2024-01-01',reader:true}, {}, {date:'2024-01-01'}]);
   assert.deepEqual(publication,before);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

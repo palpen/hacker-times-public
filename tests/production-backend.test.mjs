@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {memorySql} from './fixtures/reader-storage.mjs';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import assert from 'node:assert/strict';
 import {cloudflareNode} from './fixtures/cloudflare-node.mjs';
@@ -12,13 +13,14 @@ assert.ok(!Object.keys(built.metafile.inputs).some(x=>/data\/|lib\/(publication|
 const api=await import(pathToFileURL(out));
 globalThis.fetch=async()=>{throw Error('Live network forbidden in synthetic tests');};
 class MemoryStorage {
+ constructor(sql=memorySql()){this.sql=sql;}
  data=new Map();tail=Promise.resolve();alarm=null;
  async setAlarm(at){this.alarm=at;}
  async deleteAlarm(){this.alarm=null;}
  async get(k){return structuredClone(this.data.get(k));}
  async put(k,v){this.data.set(k,structuredClone(v));}
  async delete(k){return this.data.delete(k);}
- async transaction(fn){const run=this.tail.then(async()=>{const tx=new MemoryStorage();tx.data=structuredClone(this.data);tx.alarm=this.alarm;const result=await fn(tx);this.data=tx.data;this.alarm=tx.alarm;return result;});this.tail=run.catch(()=>{});return run;}
+ async transaction(fn){const run=this.tail.then(async()=>{const tx=new MemoryStorage(this.sql);tx.data=structuredClone(this.data);tx.alarm=this.alarm;const result=await this.sql.transaction(()=>fn(tx));this.data=tx.data;this.alarm=tx.alarm;return result;});this.tail=run.catch(()=>{});return run;}
 }
 function imageFixture(marker=0){const b=new Uint8Array(45),d=new DataView(b.buffer);b.set([137,80,78,71,13,10,26,10]);d.setUint32(8,13);d.setUint32(12,0x49484452);d.setUint32(16,640);d.setUint32(20,360);b[32]=marker;d.setUint32(37,0x49454e44);return b;}
 async function setup(env,storage=new MemoryStorage()){
@@ -1327,7 +1329,7 @@ test('production reader serves published stories and keeps private feedback out 
    const get = route => mf.dispatchFetch(origin + route);
    const ns = await mf.getDurableObjectNamespace('NEWSROOM');
    const publisher = ns.get(ns.idFromName('production-v1'));
-   const post = (stub, op, args) => stub.fetch('https://internal/' + op, {
+   const post = (stub, op, args) => stub.fetch('https://reader.internal/' + op, {
      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(args),
    });
    const s = {call:async (op,args={}) => {
@@ -1373,12 +1375,30 @@ test('production reader serves published stories and keeps private feedback out 
    const inbox = ns.get(ns.idFromName('reader-corrections-v1'));
    assert.equal((await post(inbox,'root',{})).status,404);
    assert.equal((await post(publisher,'report',{id,reason:secret})).status,400);
+   const {reports,next} = await (await post(inbox,'review',{})).json();
+   assert.equal(next,null);
+   assert.equal(reports.length,1);
+   const {reason,...exact} = reports[0];
+   assert.equal(exact.storyId,id);
+   assert.equal(reason,secret);
+   for (const route of ['/review','/resolve','/api/review','/api/resolve','/api/report/review','/api/report/resolve']) {
+     assert.equal((await get(route)).status,404);
+     const response = await mf.dispatchFetch(origin+route,{
+       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(route.endsWith('resolve')?exact:{}),
+     });
+     assert.equal(response.status,405);
+     assert.ok(!(await response.text()).includes(secret));
+   }
    for (const route of ['/api/report','/report','/reader-story','/reader-search','/api/developing-news']) {
      assert.equal((await get(route)).status,404);
    }
    for (const route of ['/api/edition', '/story/'+id, '/search?q=private']) {
      assert.ok(!(await (await get(route)).text()).includes(secret));
    }
+   assert.equal((await post(inbox,'resolve',{...exact,created:exact.created+1})).status,409);
+   assert.equal((await post(inbox,'resolve',exact)).status,200);
+   assert.equal((await post(inbox,'resolve',exact)).status,409);
+   assert.deepEqual(await (await post(inbox,'review',{})).json(),{reports:[],next:null});
    assert.deepEqual(await s.call('root'),before);
  } finally { await mf.dispose(); }
 });

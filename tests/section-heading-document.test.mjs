@@ -44,7 +44,7 @@ test('saved editions get clickable section titles immediately without republishi
    }
    assert.doesNotMatch(markup,/data-section=|href="#desk-/);
   }
-  assert.deepEqual(reads,[{}, {date:'2024-01-01'}]);
+  assert.deepEqual(reads,[{}, {date:'2024-01-01',reader:true}]);
   assert.deepEqual(publication,before);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

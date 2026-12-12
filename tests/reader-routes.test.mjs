@@ -175,3 +175,28 @@ test('retired shortcuts redirect once and reader-only requests cannot write to t
   assert.equal((await get('/api/edition', post)).status, 405);
   assert.equal((await get('/admin', post)).status, 404);
 });
+
+test('old shared query and section links keep their filters on the new site', async () => {
+  for (const [link, destination] of [
+    ['/?section=Software', '/section/software'],
+    ['/?section=ai&date=2026-12-10', '/section/ai?date=2026-12-10'],
+    [
+      '/?section=Technology&q=Cloud+%26+AI&date=2026-12-12',
+      '/search?q=Cloud+%26+AI&category=Technology&from=2026-12-12&to=2026-12-12',
+    ],
+    ['/?section=//outside.example&q=a%23b', '/search?q=a%23b'],
+  ]) {
+    const response = await get(link);
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get('location'), destination);
+  }
+  assert.equal((await get('/?section=//outside.example')).status, 200);
+});
+
+test('missing articles offer a route home and keep HTTP 404', async () => {
+  const result = await get('/story/1111');
+  assert.equal(result.status, 404);
+  assert.match(await result.text(), /<h1>Page not found<\/h1>.*href="\/">Return to the front page/);
+  assert.equal(await (await get('/story/1111', { method: 'HEAD' })).text(), '');
+  assert.equal((await get('/api/discussion/1111')).status, 404);
+});

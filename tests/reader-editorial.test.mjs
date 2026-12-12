@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { edit } from '../lib/reader/editorial.mjs';
+import { build } from 'esbuild';
+import { cloudflareNode } from './fixtures/cloudflare-node.mjs';
+import { edit, validApprovedEdit } from '../lib/reader/editorial.mjs';
+import { approvedEdits } from '../lib/reader/approved-edits.mjs';
 import * as view from '../lib/reader/views.mjs';
 
 const story = Object.freeze({
@@ -35,7 +38,7 @@ test('keeps HN voices and avoids repeating the label and deck', () => {
 });
 
 test('longer context adds only the new part', () => {
-  const copy = edit({ ...story, longSummary: story.summary + ' The examples use Python.' });
+  const copy = edit({ ...story, summary: story.summary + ' The examples use Python.' });
   assert.equal(copy.context, 'The examples use Python.');
   assert.equal(edit({ ...story, shortSummary: '', summary: 'More…' }).deck, '');
   assert.equal(edit({ ...story, summary: 'The supplied text does not give a date.' }).deck, '');
@@ -123,32 +126,9 @@ test('only production assets appear and only as the assigned story’s image', (
     assert.doesNotMatch(view.item(illustrated, 'brief', { picture: true }), /<img /);
   }
   for (const image of [null, 'https://example.org' + path, '/images/short', path + '?img=2']) {
-    const html = view.item(
-      { ...article, id: 50857431, category: 'AI', title: 'Hearing sound', image },
-      'lead',
-    );
+    const html = view.item({ ...article, image }, 'lead');
     assert.doesNotMatch(html, /<img /);
   }
-});
-
-test('corrections and publisher dates stay separate from HN metadata and the report form', () => {
-  const html = view.storyPage(
-    {
-      ...article,
-      articlePublishedAt: '2007-02-03T23:59:00-05:00',
-      articleUpdatedAt: '2007-03-01',
-      correction: 'The book covers A & B.',
-      reason: 'Unreviewed private feedback',
-    },
-    [],
-    null,
-  );
-  assert.match(html, /Feb 3, 2007 · Updated Mar 1, 2007/);
-  assert.match(html, /On Hacker News<\/dt><dd>Monday, January 1, 2024/);
-  assert.match(html, /Correction<\/b> The book covers A &amp; B./);
-  assert.match(html, /method="post" action="\/api\/report"/);
-  assert.match(html, /name="id" value="837"/);
-  assert.doesNotMatch(html, /Unreviewed private feedback/);
 });
 
 test('headlines, source links, query strings and client data remain plain text', async () => {
@@ -193,10 +173,154 @@ test('front page prioritizes supported stories and links a selected discussion t
   assert.match(view.home({ stories: [] }, []), /being prepared/);
 });
 
-test('the listening illustration belongs only to the exact featured submission', () => {
+test('the editorial illustration is attached to the assigned submission when a publisher photo is missing', () => {
   const lead = { ...article, id: 50857431, url: 'https://openai.com/index/introducing-gpt-6-3-astra/' };
   assert.match(view.item(lead, 'lead'), /listening\.webp[\s\S]*AI illustration/);
-  assert.doesNotMatch(view.item({...lead, id: 123}, 'lead'), /listening\.webp/);
+  assert.doesNotMatch(view.item({ ...lead, id: 123 }, 'lead'), /listening\.webp/);
   const image = '/images/' + 'a'.repeat(64);
-  assert.doesNotMatch(view.item({...lead, image}, 'lead'), /listening\.webp/);
+  assert.doesNotMatch(view.item({ ...lead, image }, 'lead'), /listening\.webp/);
+});
+
+test('every shipped approval is complete, bounded and unique to its exact revision', () => {
+  const keys = new Set();
+  for (const row of approvedEdits) {
+    assert.ok(validApprovedEdit(row), 'Review the approved edits list');
+    const key = JSON.stringify([row.storyId, row.sourceUrl, row.inputSummary]);
+    assert.ok(!keys.has(key), 'Keep a single approval per revision');
+    keys.add(key);
+  }
+});
+
+const reviewed = {
+  storyId: article.id,
+  sourceUrl: article.url,
+  inputSummary: article.summary,
+  approved: true,
+  articlePublishedAt: '2007-02-03T23:59:00-05:00',
+  articleUpdatedAt: '2007-03-01',
+  longSummary: article.summary + ' The examples use Python.',
+  correction: 'The book covers A & B. The example reads <code>.',
+};
+
+test('reject malformed approval fields instead of silently publishing a partial record', () => {
+  assert.equal(validApprovedEdit(reviewed), true);
+  assert.equal(
+    validApprovedEdit({ ...reviewed, longSummary: 'x'.repeat(1800), correction: 'y'.repeat(600) }),
+    true,
+  );
+  for (const invalid of [
+    { storyId: 0 },
+    { storyId: '837' },
+    { sourceUrl: 'javascript:alert(1)' },
+    { sourceUrl: 'https://user@example.org' },
+    { inputSummary: null },
+    { approved: 1 },
+    { approved: false },
+    { approved: undefined },
+    { reason: 'Private report' },
+    { correction: ' ' },
+    { correction: 'x'.repeat(601) },
+    { correction: 'Bad\u202etext' },
+    { longSummary: 'Unfinished…' },
+    { longSummary: 'x'.repeat(1801) },
+    { longSummary: 12 },
+    { articlePublishedAt: '2007-02-30' },
+    { articlePublishedAt: '2007-01-11T24:00:00Z' },
+    { articleUpdatedAt: '2006-12-31' },
+    { articleUpdatedAt: '2007-02-03T22:00:00-05:00' },
+    { articleUpdatedAt: '2999-12-31' },
+  ]) {
+    assert.equal(validApprovedEdit({ ...reviewed, ...invalid }), false, JSON.stringify(invalid));
+  }
+});
+
+test('only reviewed copy for the exact stored revision reaches the Worker story page', async () => {
+  // Substitute only the public list. No production records, database, or storage writes.
+  const rows = [
+    reviewed,
+    { ...reviewed, storyId: 840, approved: false },
+    { ...reviewed, storyId: 841, articleUpdatedAt: '2007-02-30' },
+    { ...reviewed, storyId: 842 },
+    { ...reviewed, storyId: 842, correction: 'Conflicting second edit.' },
+  ];
+  const bundle = await build({
+    stdin: {
+      contents:
+        "export {default as worker} from './worker/production.ts'; export {edit} from './lib/reader/editorial.mjs';",
+      resolveDir: process.cwd(),
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm',
+    plugins: [
+      cloudflareNode,
+      {
+        name: 'approved-reader-copy-fixture',
+        setup(b) {
+          b.onLoad({ filter: /[/\\]approved-edits\.mjs$/ }, () => ({
+            contents: 'export const approvedEdits = ' + JSON.stringify(rows),
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+  });
+  const { worker, edit: project } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
+  );
+  const edition = { generatedAt: '2024-01-01T12:00:00.000Z', stories: [article] };
+  const env = {
+    NEWSROOM: {
+      idFromName: (name) => name,
+      get(name) {
+        assert.equal(name, 'production-v1');
+        return {
+          fetch(request) {
+            assert.equal(new URL(request.url).pathname, '/edition');
+            return Response.json({ edition, version: 'e-' + 'a'.repeat(24) });
+          },
+        };
+      },
+    },
+  };
+  const get = (path) => worker.fetch(new Request(origin + path), env);
+  const copy = project(article);
+  assert.equal(copy.correction, reviewed.correction);
+  assert.equal(copy.published, reviewed.articlePublishedAt);
+  assert.equal(copy.context, 'The examples use Python.');
+  const res = await get('/story/837');
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /Feb 3, 2007 · Updated Mar 1, 2007/);
+  assert.match(html, /On Hacker News<\/dt><dd>Monday, January 1, 2024/);
+  assert.match(html, /Correction<\/b> The book covers A &amp; B\. The example reads &lt;code&gt;\./);
+  assert.match(html, /class="context">The examples use Python\./);
+  assert.match(html, /method="post" action="\/api\/report"/);
+  assert.match(html, /name="id" value="837"/);
+  assert.deepEqual((await (await get('/api/edition')).json()).stories, [article]);
+  for (const changed of [
+    { id: 838 },
+    { url: article.url + '/' },
+    { summary: article.summary + ' ' },
+    { summary: 'A newer summary.' },
+    { id: 840 },
+    { id: 841 },
+    { id: 842 },
+  ]) {
+    const stale = { ...article, ...changed };
+    const baseline = edit(stale);
+    assert.deepEqual(project(stale), baseline);
+    edition.stories = [stale];
+    const page = await get('/story/' + stale.id);
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(
+      await page.text(),
+      /The book covers|examples use Python|Conflicting second edit|Feb 3, 2007/,
+    );
+  }
+  assert.equal(
+    project({ ...article, id: 999, approved: true, correction: 'Private report' }).correction,
+    '',
+  );
 });

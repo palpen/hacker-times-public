@@ -1,47 +1,17 @@
 import type { Story } from '../contracts';
 import { normalizeArticleUrl } from '../lead-retirement';
-import { readBlob, writeBlob, type Store } from '../production/storage';
+import { readBlob, type Store } from '../production/storage';
 import type { Publication, Root } from '../production/types';
 import { edit } from './editorial.mjs';
+import carryover from './archive-carryover.json';
 
-// The publication root is the only authority for daily search. An HN permalink,
-// in contrast, must still work when its edition falls out of that 31-day list.
-const prefix = 'reader/v1/';
-const storyKey = (id: number) => prefix + 'story/' + id;
-const dayKey = (day: string) => prefix + 'day/' + day;
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
 const isDay = (day: string) =>
   /^\d{4}-\d\d-\d\d$/.test(day) &&
   Number.isFinite(Date.parse(day)) &&
   new Date(day).toISOString().slice(0, 10) === day;
 
-type Manifest = { version: string; ids: number[] };
-type Day = { day: string; version: string };
 type Hit = Story & { dates: string[] };
-
-function days(root: Root): Day[] {
-  return Object.keys(root.archives)
-    .filter(isDay)
-    .sort()
-    .reverse()
-    .slice(0, 31)
-    .map((day) => ({ day, version: root.archives[day] }));
-}
-
-async function project(store: Store, { day, version }: Day, stories: Story[]) {
-  // Use the existing chunked format. Replacing a date bounds the size of this
-  // cache, and the version check invalidates it without mutating saved issues.
-  const key = dayKey(day);
-  await writeBlob(store, key, stories);
-  await store.put(key, { version, ids: stories.map((s) => s.id) } satisfies Manifest);
-}
-
-/** Called only inside the atomic publication transaction after validation. */
-export async function indexPublication(store: Store, { edition, version }: Publication) {
-  await project(store, { day: edition.editionDate!, version }, edition.stories);
-  // Each published Story has already passed the staging and edition limits.
-  await Promise.all(edition.stories.map((s) => store.put(storyKey(s.id), s)));
-}
 
 const normalize = (value: string) =>
   value
@@ -78,59 +48,181 @@ function indexStory(s: Story): SearchRecord {
   };
 }
 
+// These tables share the Newsroom's SQLite-backed storage transaction. The
+// publisher's current pointer and 31-date JSON API remain separate authorities.
+// Keep one copy per day and story, pinned to the last time it actually appeared.
 export class ReaderArchive {
-  // This object lives on one Newsroom instance. Only cache projections of
-  // immutable, already committed versions, never draft or staged records.
-  private loaded = new Map<string, Story[]>();
-  private records = new WeakMap<Story, SearchRecord>();
+  constructor(private sql: SqlStorage) {
+    sql.exec('CREATE TABLE IF NOT EXISTS reader_days (day TEXT PRIMARY KEY, version TEXT NOT NULL)');
+    sql.exec(`CREATE TABLE IF NOT EXISTS reader_stories (
+      day TEXT NOT NULL, id INTEGER NOT NULL, stamp TEXT NOT NULL, posted INTEGER NOT NULL,
+      canonical TEXT NOT NULL, title TEXT NOT NULL, categories TEXT NOT NULL, body TEXT NOT NULL,
+      story TEXT NOT NULL, PRIMARY KEY(day,id)
+    )`);
+    sql.exec('CREATE INDEX IF NOT EXISTS reader_permalinks ON reader_stories(id,stamp DESC)');
+  }
 
-  private async load(store: Store, entry: Day, wanted?: Set<number>): Promise<Story[]> {
-    const cached = this.loaded.get(entry.version);
-    if (cached) return cached;
+  async dates(store: Store, root: Root) {
+    await this.restore(store, root);
+    const dates = this.sql.exec<{ day: string }>('SELECT day FROM reader_days').toArray();
+    return [...new Set([...Object.keys(root.archives), ...dates.map((row) => row.day)])].sort().reverse();
+  }
 
-    const key = dayKey(entry.day);
-    const manifest = await store.get<Manifest>(key);
-    let stories: Story[] | null = null;
-    if (manifest?.version === entry.version) {
-      // A missing permalink or counts batch requires only small ID lists.
-      if (wanted && !manifest.ids.some((id) => wanted.has(id))) return [];
-      stories = await readBlob<Story[]>(store, key);
+  async datedVersion(store: Store, root: Root, day: string) {
+    if (!isDay(day)) return;
+    await this.restore(store, root);
+    return this.version(day);
+  }
+
+  private version(day: string) {
+    return this.sql.exec<{ version: string }>('SELECT version FROM reader_days WHERE day=?', day).toArray()[0]
+      ?.version;
+  }
+
+  private record(day: string, stamp: string, story: Story) {
+    const { key, title, categories, body } = indexStory(story);
+    this.sql.exec(
+      `INSERT INTO reader_stories (day,id,stamp,posted,canonical,title,categories,body,story)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(day,id) DO UPDATE SET
+        stamp=excluded.stamp, posted=excluded.posted, canonical=excluded.canonical,
+        title=excluded.title, categories=excluded.categories, body=excluded.body, story=excluded.story
+      WHERE excluded.stamp >= reader_stories.stamp`,
+      day,
+      story.id,
+      stamp,
+      story.time,
+      key,
+      title,
+      JSON.stringify(categories),
+      body,
+      JSON.stringify(story),
+    );
+  }
+
+  private index({ edition, version }: Publication) {
+    const day = edition.editionDate!;
+    for (const story of edition.stories) this.record(day, edition.generatedAt, story);
+    this.sql.exec('INSERT OR REPLACE INTO reader_days(day,version) VALUES (?,?)', day, version);
+  }
+
+  // A review may outlast the public 31-day API window. Recover only the
+  // exact previously published versions in the reviewed manifest, only on
+  // the original installation and never over a newer dated front page.
+  private async restore(store: Store, root: Root) {
+    if (!root.generatedAt || root.generatedAt < carryover.generatedAt) return;
+    const marker = 'reader/history/' + carryover.version;
+    if (await store.get(marker)) return;
+    const anchor = await readBlob<Publication>(store, 'version/' + carryover.version);
+    if (!this.matchesAnchor(anchor)) return;
+    for (const [day, version] of Object.entries({
+      ...carryover.earlierDates,
+      [carryover.day]: carryover.version,
+    })) {
+      if (root.archives[day] || this.version(day)) continue;
+      const archived =
+        day === carryover.day ? anchor : await readBlob<Publication>(store, 'version/' + version);
+      if (archived?.version !== version || archived.edition.editionDate !== day) continue;
+      if (day === carryover.day) this.importAppearances();
+      this.index(archived);
     }
-    if (!stories) {
-      // Legacy editions predate the projections. Extract only their public
-      // stories once. Never retain the HTML or other publication metadata.
-      const publication = await readBlob<Publication>(store, 'version/' + entry.version);
-      if (publication?.version !== entry.version || publication.edition.editionDate !== entry.day) return [];
-      stories = publication.edition.stories;
-      await project(store, entry, stories);
+    await store.put(marker, true);
+  }
+
+  private matchesAnchor(p: Publication | null): p is Publication {
+    return (
+      p?.version === carryover.version &&
+      p.edition.editionDate === carryover.day &&
+      p.edition.generatedAt === carryover.generatedAt
+    );
+  }
+
+  private importAppearances() {
+    for (const { story, stamp } of carryover.entries) this.record(carryover.day, stamp, story as Story);
+  }
+
+  // Bridge any intraday updates between review and release. The publisher
+  // validates the predecessor of each immutable discussion snapshot during
+  // commit. Never enumerate blobs or accept a reader-supplied version.
+  private async predecessors(store: Store, root: Root, current: Publication) {
+    const day = current.edition.editionDate!;
+    let previous = current.version === root.version ? root.previous : undefined;
+    let edition = current.edition;
+    const seen = new Set(edition.stories.map((story) => story.id));
+    // One UTC date at the existing half-hour publication cadence.
+    for (let i = 0; i < 48; i++) {
+      if (day >= carryover.day && edition.generatedAt > carryover.generatedAt)
+        previous ??= edition.discussionHighlights?.basePublicationVersion;
+      if (!previous || previous === carryover.version || !/^e-[a-f0-9]{24}$/.test(previous)) break;
+      const prior = await readBlob<Publication>(store, 'version/' + previous);
+      if (
+        prior?.version !== previous ||
+        prior.edition.editionDate !== day ||
+        prior.edition.generatedAt >= edition.generatedAt
+      )
+        break;
+      // Newest first. Skip copies that survived into a later update.
+      for (const story of prior.edition.stories) {
+        if (seen.has(story.id)) continue;
+        seen.add(story.id);
+        this.record(day, prior.edition.generatedAt, story);
+      }
+      previous = undefined;
+      edition = prior.edition;
     }
-    if (this.loaded.size >= 31) this.loaded.delete(this.loaded.keys().next().value!);
-    this.loaded.set(entry.version, stories);
-    return stories;
+  }
+
+  private async project(store: Store, root: Root, day: string) {
+    const version = root.archives[day];
+    if (!version || !isDay(day)) return;
+    const known = this.version(day);
+    if (known === version) return;
+    const current = await readBlob<Publication>(store, 'version/' + version);
+    if (current?.version !== version || current.edition.editionDate !== day) return;
+    if (!known) {
+      if (day === carryover.day && current.edition.generatedAt >= carryover.generatedAt) {
+        const anchor =
+          version === carryover.version
+            ? current
+            : await readBlob<Publication>(store, 'version/' + carryover.version);
+        if (this.matchesAnchor(anchor)) {
+          this.importAppearances();
+          if (anchor !== current) this.index(anchor);
+        }
+      }
+      await this.predecessors(store, root, current);
+    }
+    this.index(current);
+  }
+
+  // Project any legacy issue about to be replaced or trimmed before the
+  // publisher drops its pointer, even if nobody has visited that issue yet.
+  async publish(store: Store, root: Root, publication: Publication, nextDates: Root['archives']) {
+    for (const day of Object.keys(root.archives)) {
+      if (root.archives[day] !== nextDates[day]) await this.project(store, root, day);
+    }
+    this.index(publication);
+  }
+
+  private async backfill(store: Store, root: Root) {
+    await this.restore(store, root);
+    for (const day of Object.keys(root.archives)) await this.project(store, root, day);
   }
 
   async lookup(store: Store, root: Root, input: unknown): Promise<Story[]> {
     if (!Array.isArray(input) || input.length > 12 || !input.every(isId)) return [];
     const ids = [...new Set(input)];
-    const found = new Map<number, Story>();
-    const missing = new Set(ids);
+    if (!ids.length) return [];
+    await this.backfill(store, root);
+    const found: Story[] = [];
     for (const id of ids) {
-      const story = await store.get<Story>(storyKey(id));
-      if (story?.id === id) {
-        found.set(id, story);
-        missing.delete(id);
-      }
+      const row = this.sql
+        .exec<{
+          story: string;
+        }>('SELECT story FROM reader_stories WHERE id=? ORDER BY stamp DESC LIMIT 1', id)
+        .toArray()[0];
+      if (row) found.push(JSON.parse(row.story));
     }
-    for (const entry of days(root)) {
-      if (!missing.size) break;
-      for (const story of await this.load(store, entry, missing)) {
-        if (!missing.delete(story.id)) continue;
-        found.set(story.id, story);
-        // Retain old permalinks after their root date eventually rotates out.
-        await store.put(storyKey(story.id), story);
-      }
-    }
-    return ids.flatMap((id) => found.get(id) ?? []);
+    return found;
   }
 
   async search(store: Store, root: Root, query: unknown, options: unknown): Promise<Hit[]> {
@@ -151,27 +243,44 @@ export class ReaderArchive {
       .split(' ')
       .filter(Boolean)
       .slice(0, 15);
-    const hits = new Map<string, Hit>();
-    for (const entry of days(root)) {
-      if ((from && entry.day < from) || (to && entry.day > to)) continue;
-      for (const story of await this.load(store, entry)) {
-        let record = this.records.get(story);
-        if (!record) {
-          record = indexStory(story);
-          this.records.set(story, record);
-        }
-        if (label && !record.title.startsWith(label + ':')) continue;
-        if (category && category !== 'all' && !record.categories.includes(category)) continue;
-        if (!terms.every((word) => record.body.includes(word))) continue;
-        // Days are newest first. Preserve the latest matching publication's
-        // exact copy, with one date per edition even for a repeated URL.
-        const prior = hits.get(record.key);
-        if (!prior) hits.set(record.key, { ...story, dates: [entry.day] });
-        else if (prior.dates.at(-1) !== entry.day) prior.dates.push(entry.day);
-      }
+    if (!limit) return [];
+    await this.backfill(store, root);
+    const filters: string[] = [],
+      args: string[] = [];
+    function match(predicate: string, value: string) {
+      filters.push(predicate);
+      args.push(value);
     }
-    return [...hits.values()]
-      .sort((a, b) => b.dates[0].localeCompare(a.dates[0]) || b.time - a.time || b.id - a.id)
-      .slice(offset, offset + limit);
+    if (from) match('day >= ?', from);
+    if (to) match('day <= ?', to);
+    if (label) match('instr(title,?)=1', label + ':');
+    if (category && category !== 'all')
+      match('EXISTS (SELECT 1 FROM json_each(categories) WHERE value=?)', category);
+    for (const word of terms) match('instr(body,?)>0', word);
+    // Sort and group compact keys first. Fetch full article JSON only for
+    // this page of results, even as the number of retained days increases.
+    const rows = this.sql.exec<{ story: string; dates: string }>(
+      `
+      WITH matches AS (
+        SELECT rowid AS ref, day, stamp, posted, id, canonical FROM reader_stories
+        ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''}
+      ), ranked AS (
+        SELECT ref, stamp, posted, id,
+          row_number() OVER (PARTITION BY canonical ORDER BY stamp DESC,posted DESC,id DESC) AS position,
+          group_concat(day) OVER (PARTITION BY canonical) AS dates
+        FROM matches
+      ), page AS (
+        SELECT * FROM ranked WHERE position=1 ORDER BY stamp DESC,posted DESC,id DESC LIMIT ? OFFSET ?
+      )
+      SELECT s.story,p.dates FROM page p JOIN reader_stories s ON s.rowid=p.ref
+      ORDER BY p.stamp DESC,p.posted DESC,p.id DESC`,
+      ...args,
+      limit,
+      offset,
+    );
+    return rows.toArray().map((row) => ({
+      ...JSON.parse(row.story),
+      dates: [...new Set(row.dates.split(','))].sort().reverse(),
+    }));
   }
 }
