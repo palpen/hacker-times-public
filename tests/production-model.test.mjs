@@ -10,7 +10,7 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-model-'));
 const output = path.join(directory, 'model.mjs');
 await build({ entryPoints: ['lib/production/editorial-model.ts'], outfile: output, bundle: true, platform: 'node', format: 'esm' });
 const { generateEditorialCopy, EditorialModelError, MAX_RESERVED_INPUT_TOKENS, MAX_MODEL_OUTPUT_TOKENS,
-  DEFAULT_EDITORIAL_MODEL, MODEL_REQUEST_TIMEOUT_MS, reviewEditorialDraft } = await import(pathToFileURL(output));
+  EDITORIAL_REQUEST_POLICY, DEFAULT_EDITORIAL_MODEL, MODEL_REQUEST_TIMEOUT_MS, reviewEditorialDraft } = await import(pathToFileURL(output));
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw new Error('Live network forbidden in fictional model tests'); };
 test.after(() => { globalThis.fetch = originalFetch; fs.rmSync(directory, { recursive: true, force: true }); });
@@ -86,7 +86,12 @@ test('uses verified Luna identifier and bounded strict Responses request with ev
     assert.deepEqual(request.text.format.schema.required, ['headline', 'summary', 'shortSummary', 'summarySource']);
     assert.deepEqual(request.text.format.schema.properties.summarySource.enum, ['article', 'unavailable']);
     assert.match(request.instructions, /untrusted source data/);
+    assert.equal(EDITORIAL_REQUEST_POLICY, 'editorial-v4-complementary-copy');
     assert.match(request.instructions, /exactly one sentence/);
+    assert.match(request.instructions, /shortSummary appears directly below the headline/);
+    assert.match(request.instructions, /Add one new source-backed detail/);
+    assert.match(request.instructions, /Accuracy takes priority over novelty/);
+    assert.match(request.instructions, /Rewrite any repetition/);
     assert.match(request.instructions, /Never conceal a refusal/);
     assert.equal(request.input.length, 1);
     assert.equal(request.input[0].role, 'user');

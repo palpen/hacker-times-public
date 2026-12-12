@@ -316,7 +316,7 @@ test('bounded automatic runs resume checkpoints and progress past unknown model 
  const s=await setup(),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});
  const first=f.selectedStories[0];await author(s,f,first);
  const source=await s.call('get-source',{generatedAt:f.generatedAt,id:first.id});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:first.id,title:first.title,url:first.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:first.id,title:first.title,url:first.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  await s.call('model-reserve',{key,cost:66560,dailyLimit:1_000_000,monthlyLimit:1_000_000});
  for(const row of f.selectedStories.slice(1)){
   const unavailable={id:row.id,generatedAt:f.generatedAt,kind:'unavailable',excerpt:'',description:'',url:row.url,fetchedAt:new Date().toISOString(),status:'source_unavailable'};
@@ -539,7 +539,7 @@ test('alarm storage operations stay in-object rather than re-entering its namesp
 test('confirmed output failures get bounded budgeted retries; unknown calls and unrelated keys stay blocked',async()=>{
  const s=await setup(),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});
  const row=f.selectedStories[0];await author(s,f,row);const source=await s.call('get-source',{generatedAt:f.generatedAt,id:row.id});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  const args={key,cost:100,dailyLimit:300,monthlyLimit:500},failed={key,generatedAt:f.generatedAt,storyId:row.id,actualCost:30};
  await s.call('model-reserve',args);
  await s.call('failure',{generatedAt:f.generatedAt,storyId:row.id,kind:'transient',details:{phase:'timeout'}});
@@ -562,7 +562,7 @@ test('confirmed output failures get bounded budgeted retries; unknown calls and 
 test('historical output recovery retains its full reservation and checks retry spending limits',async()=>{
  const s=await setup(),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});const row=f.selectedStories[0];await author(s,f,row);
  const source=await s.call('get-source',{generatedAt:f.generatedAt,id:row.id});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  const args={key,cost:100,dailyLimit:150,monthlyLimit:500};await s.call('model-reserve',args);
  await s.call('failure',{generatedAt:f.generatedAt,storyId:row.id,kind:'validation',details:{phase:'output'}});
  await s.call('model-failed',{key,generatedAt:f.generatedAt,storyId:row.id,retainReservation:true});
@@ -633,7 +633,7 @@ test('published tutorial copy survives a later failed fetch without a paid call 
 test('corrected validation reuses a retained draft without another model charge or request',async()=>{
  const s=await setup(),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});const row=f.selectedStories[0];await author(s,f,row);
  const source=await s.call('get-source',{generatedAt:f.generatedAt,id:row.id});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  await s.call('model-reserve',{key,cost:100,dailyLimit:1000,monthlyLimit:2000});
  const prior=await s.storage.get('model/'+key),draft={headline:row.title,summary:'A fictional system sorts paper.',shortSummary:'A fictional system sorts paper. It uses color',summarySource:'article'};
  await s.storage.put('model/'+key,{...prior,state:'failed',attempt:3,retryable:true,draft});
@@ -765,7 +765,7 @@ test('pinned publisher metadata and authored compact decks survive model-cache r
  const env={MUTATIONS_ENABLED:'true',LIVE_FETCH_ENABLED:'true',MODEL_API_ENABLED:'true',OPENAI_API_KEY:'fictional',MODEL_INPUT_USD_PER_MILLION:'0.125',MODEL_OUTPUT_USD_PER_MILLION:'0.50',MODEL_DAILY_LIMIT_MICRO_USD:'1000000',MODEL_MONTHLY_LIMIT_MICRO_USD:'5000000'};
  const s=await setup(env),f=snapshot(await s.call('root')),selected=f.selectedStories[0];await s.call('snapshot',{snapshot:f});
  const source={id:selected.id,generatedAt:f.generatedAt,kind:'article',excerpt:'The Fictional Gazette describes a synthetic paper sorting system.',description:'',publisher:'The Fictional Gazette',url:selected.url,fetchedAt:new Date().toISOString(),status:'fetched'};source.fingerprint=await api.digest(source);await s.call('source',{generatedAt:f.generatedAt,source});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:selected.id,title:selected.title,url:selected.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:selected.id,title:selected.title,url:selected.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  const short='A fictional system sorts paper by color.';
  await s.call('model-reserve',{key,cost:100,dailyLimit:1000,monthlyLimit:2000});
  await s.call('model-complete',{key,actualCost:50,result:{story:{...selected,headline:selected.title,summary:'A longer previously generated summary that should not expand the newspaper card.',shortSummary:short,summarySource:'article',publisher:'fictional.example',articleStatus:'fetched',image:null,imageAlt:'',imageCredit:''},usage:{inputTokens:1,outputTokens:1,totalTokens:2},requested:true}});
@@ -850,7 +850,7 @@ test('production comments use published developing timelines independently of to
 test('parsed HTTP403 recovery retains charges, binds pinned source, rejects stale failures and caps attempts',async()=>{
  const s=await setup(),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});const row=f.selectedStories[0];await author(s,f,row);
  const source=await s.call('get-source',{generatedAt:f.generatedAt,id:row.id});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  const args={key,cost:100,dailyLimit:400,monthlyLimit:500},recover={key,generatedAt:f.generatedAt,storyId:row.id};
  await s.call('model-reserve',args);
  for(const details of [{phase:'timeout'},{phase:'transport'},{phase:'payload',httpStatus:403},{phase:'http',httpStatus:500},{phase:'output'}]){
@@ -902,7 +902,7 @@ test('runner recovers stored HTTP403 once without refund and rejects a later saf
 test('parsed HTTP503 overload recovery retains charges, binds pinned source, rejects stale failures and caps attempts',async()=>{
  const s=await setup(),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});const row=f.selectedStories[0];await author(s,f,row);
  const source=await s.call('get-source',{generatedAt:f.generatedAt,id:row.id});
- const key=await api.digest({policy:'editorial-v3-normalized-copy',model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
+ const key=await api.digest({policy:api.EDITORIAL_REQUEST_POLICY,model:'gpt-6-luna',maxOutputTokens:1024,id:row.id,title:row.title,url:row.url,kind:source.kind,excerpt:source.excerpt,description:source.description});
  const args={key,cost:100,dailyLimit:400,monthlyLimit:500},recover={key,generatedAt:f.generatedAt,storyId:row.id};
  await s.call('model-reserve',args);
  for(const details of [{phase:'timeout',httpStatus:503,code:'server_is_overloaded'},{phase:'transport'},{phase:'payload',httpStatus:503,code:'server_is_overloaded'},{phase:'http',httpStatus:500,code:'server_is_overloaded'},{phase:'http',httpStatus:503,code:'server_error'},{phase:'http',httpStatus:503},{phase:'output'}]){

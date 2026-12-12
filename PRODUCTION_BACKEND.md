@@ -322,7 +322,9 @@ counts and fetch times do not affect that comparison. An edition saved before
 evidence identities were recorded uses the newly validated headline on the next
 publication.
 
-Current request identity is `editorial-v3-normalized-copy`. Single-line formatting
+Current request identity is `editorial-v4-complementary-copy`. The headline gives
+the main news and the short summary adds a supporting detail when available.
+The longer summary stands alone. Single-line formatting
 is requested explicitly; validated copy normalizes whitespace without changing
 words. Schema, provenance, character limits and the one-sentence short summary
 still apply. A confirmed output-validation failure with valid usage can receive
