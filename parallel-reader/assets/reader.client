@@ -1,0 +1,148 @@
+(()=>{
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const issue=JSON.parse($('#issue').textContent);
+const html=v=>String(v??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]));
+const get=async url=>{const res=await fetch(url,{signal:AbortSignal.timeout(17000)});if(!res.ok)throw Error('Unavailable');return res.json()};
+let timer;
+function notify(message){const n=$('#toast');n.textContent=message;n.hidden=false;clearTimeout(timer);timer=setTimeout(()=>n.hidden=true,3000)}
+function read(){try{return JSON.parse(localStorage.getItem('ht.reader.v1'))||{}}catch{return {}}}
+const state=read();
+for(const key of ['saved','opened','discussions'])state[key]||={};
+function store(){try{localStorage.setItem('ht.reader.v1',JSON.stringify(state))}catch{notify('Device storage unavailable. Changes only apply to this page.')}}
+const items=new Map(issue.stories.map(s=>[s.id,s]));
+const now=Date.now();
+function paint(){
+ const base=state.base;
+ const newStories=new Set(base?issue.front.filter(id=>!base.front.includes(id)&&!state.opened[id]):[]);
+ $$('[data-save]').forEach(b=>{const on=!!state.saved[b.dataset.save];b.setAttribute('aria-pressed',String(on));b.title=on?'Remove bookmark':'Save story';b.setAttribute('aria-label',b.title)});
+ $$('[data-story]').forEach(el=>{const id=Number(el.dataset.story);el.classList.toggle('opened',!!state.opened[id]);el.classList.toggle('unread',newStories.has(id))});
+}
+const menu=$('#menu-toggle'),search=$('#search-toggle'),panel=$('#menu-panel'),form=$('#quick-search');
+function pop(which){panel.hidden=which!=='menu';form.hidden=which!=='search';menu.setAttribute('aria-expanded',String(!panel.hidden));search.setAttribute('aria-expanded',String(!form.hidden));if(!form.hidden)$('#query').focus()}
+pop();menu.onclick=()=>pop(panel.hidden?'menu':'');search.onclick=e=>{e.preventDefault();pop(form.hidden?'search':'')};
+window.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!form.hidden)search.focus();else if(!panel.hidden)menu.focus();pop()}if(e.key==='/'&&!/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();pop('search')}});
+$('#theme').onclick=()=>{const doc=document.documentElement;doc.dataset.theme=doc.dataset.theme==='dark'?'light':'dark';try{localStorage.setItem('ht.theme',doc.dataset.theme)}catch{}};
+$$('img').forEach(i=>{const hide=()=>i.closest('figure')?.remove();if(i.complete&&!i.naturalWidth)hide();else i.addEventListener('error',hide)});
+const savedList=$('#personal');
+function renderSaved(){
+ if(!savedList)return;
+ const bookmarks=Object.values(state.saved).reverse();
+ savedList.innerHTML=bookmarks.length?bookmarks.map(s=>
+  '<article class="stored"><div><a href="/story/'+Number(s.id)+'">'+html(s.headline)+'</a><small>'+html(s.publisher)+' · '+html(s.category)+'</small></div><button data-save="'+Number(s.id)+'">Remove</button></article>'
+ ).join(''):'<p class="empty">Use the bookmark beside a headline to save it here.</p>';
+}
+function recordEdition(){
+ state.base={time:issue.timestamp,front:issue.front,done:true};
+ for(const id of Object.keys(state.discussions)){
+  const story=items.get(+id);
+  if(story&&story.comments>state.discussions[id])state.discussions[id]=story.comments;
+ }
+}
+if(location.pathname==='/'){
+ const footer=$('#footer');
+ function finishEdition(){
+  if(document.visibilityState!=='visible'||window.scrollY<=0||footer.getBoundingClientRect().top>=window.innerHeight)return;
+  window.removeEventListener('scroll',finishEdition);
+  // A different tab may have saved a story or finished a newer edition.
+  Object.assign(state,read());
+  if(state.base?.time>issue.timestamp)return;
+  recordEdition();
+  store();paint();
+ }
+ window.addEventListener('scroll',finishEdition,{passive:true});
+}
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button');
+ if(!b)return;
+ if(b.matches('[data-save]')){
+  const id=b.dataset.save;
+  if(state.saved[id]){delete state.saved[id];notify('Bookmark removed')}
+  else if(items.has(+id)){state.saved[id]=items.get(+id);notify('Saved on this device')}
+  store();renderSaved();paint();
+ }else if(b.matches('.share')){
+  try{await navigator.clipboard.writeText(location.origin+location.pathname);notify('Story link copied')}catch{const field=document.createElement('input');field.readOnly=true;field.value=location.origin+location.pathname;b.replaceWith(field);field.select()}
+ }
+});
+function updateCount(id,count){
+ for(const el of $$('[data-count="'+id+'"]')){
+  el.setAttribute('aria-label',count.toLocaleString()+' comments');
+  el.querySelector('span').textContent=count.toLocaleString();
+ }
+}
+const comments=$('#comments');
+if(comments){
+ const id=+comments.dataset.id,root=$('#discussion');
+ state.opened[id]=now;
+ Object.keys(state.opened).sort((a,b)=>state.opened[b]-state.opened[a]).slice(1500).forEach(k=>delete state.opened[k]);store();
+ let order='ranked',seq=0,observed=false,latestCount=items.get(id)?.comments||0;
+ function record(){state.discussions[id]=latestCount;store()}
+ function renderRow(c,depth){
+  const children=c.replies||[],more=c.childCount>children.length&&depth<6;
+  return '<article class="comment"><div class="by"><a target="_blank" rel="noopener noreferrer" href="https://news.ycombinator.com/item?id='+Number(c.id)+'">'+html(c.author)+'</a> · '+html(new Date(c.time*1000).toLocaleDateString())+'</div><p>'+html(c.text)+'</p>'+
+    (children.length||more?'<details><summary>'+c.childCount+' '+(c.childCount===1?'reply':'replies')+'</summary><div class="children">'+children.map(x=>renderRow(x,depth+1)).join('')+(more?next(c.id,children.length,depth+1):'')+'</div></details>':'')+'</article>';
+ }
+ function next(parent,offset,depth){return '<button class="more" data-parent="'+parent+'" data-offset="'+offset+'" data-depth="'+depth+'">'+(parent===id?'More comments':'More replies')+'</button>'}
+ async function load(parent=id,offset=0,depth=0,btn,fresh=false){
+  const token=seq;
+  if(btn){btn.disabled=true;btn.textContent='Loading…'}else root.innerHTML='<p>Loading discussion…</p>';
+  try{
+   const d=await get('/api/discussion/'+id+'?parent='+parent+'&offset='+offset+'&sort='+order+(fresh?'&refresh=1':''));
+   if(token!==seq)return;
+   if(d.unavailable)throw Error();
+   if(parent===id){
+    latestCount=d.total;$('#count').textContent=d.total.toLocaleString();if(observed)record();
+    updateCount(id,d.total);
+   }
+   const markup=d.comments.map(c=>renderRow(c,depth)).join('')+(d.more?next(parent,offset+10,depth):'');
+   if(btn)btn.outerHTML=markup;else root.innerHTML=markup||'<p>No comments yet. Join the conversation on Hacker News.</p>';
+  }catch{if(token!==seq)return;if(btn){btn.disabled=false;btn.textContent='Retry'}else root.innerHTML='<p>Comments are temporarily unavailable. <a class="small-link" href="https://news.ycombinator.com/item?id='+id+'">Read on Hacker News</a></p>'}
+ }
+ if(comments.hasAttribute('data-focused')){
+  // Thread pages arrive with a freshly rendered conversation. Do not
+  // replace that thread with page one of the full story's discussion.
+  $('[data-refresh]').onclick=()=>location.reload();
+ }else{
+  root.addEventListener('click',e=>{const b=e.target.closest('[data-parent]');if(b)load(+b.dataset.parent,+b.dataset.offset,+b.dataset.depth,b)});
+  const restart=(fresh=true)=>{
+   seq++;
+   load(id,0,0,null,fresh);
+  };
+  $$('[data-order],[data-refresh]').forEach(b=>b.onclick=()=>{
+   order=b.dataset.order||order;
+   $$('[data-order]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.order===order)));
+   restart(b.hasAttribute('data-refresh'));
+  });
+  // A same-page fragment jump would otherwise keep the previous counts.
+  $$('a[href="/story/'+id+'#comments"]').forEach(a=>a.addEventListener('click',e=>{
+   if(!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey)restart();
+  }));
+  restart(location.hash==='#comments');
+ }
+ const observe=new IntersectionObserver(entries=>{if(entries.some(x=>x.isIntersecting)){observed=true;record();observe.disconnect()}});
+ if(!comments.hasAttribute('data-focused')||$('.thread-root'))observe.observe($('#comments h2'));
+ $('#correction').onsubmit=async e=>{e.preventDefault();const f=e.target,x=f.querySelector('output'),submit=f.querySelector('button');submit.disabled=true;
+  try{const r=await fetch(f.action,{method:'POST',body:new URLSearchParams(new FormData(f))});const data=await r.json();x.textContent=data.message||data.error;if(r.ok)f.reset()}catch{x.textContent='Could not save your report. Please try again.'}finally{submit.disabled=false}};
+}
+renderSaved();paint();
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+$$('[data-load-picks]').forEach(async box=>{
+ try{
+  const id=box.dataset.loadPicks;
+  const result=await get('/api/exchanges'+(id?'/'+id:''));
+  if(result.body){
+   box.innerHTML=result.body;
+   box.closest('.talk').hidden=false;
+  }
+ }catch{ /* Unavailable or quiet threads leave the rest of the paper intact. */ }
+});
+if(location.pathname==='/'){
+ const ids=Object.keys(state.discussions).filter(k=>/^\d+$/.test(k)).sort((a,b)=>(state.opened[b]||0)-(state.opened[a]||0)).slice(0,10);
+ if(ids.length)get('/api/counts?details=1&ids='+ids.join(',')).then(counts=>{
+  for(const [id,s] of Object.entries(counts)){
+   if(s.id!==+id||!Number.isSafeInteger(s.comments))continue;
+   items.set(s.id,s);updateCount(id,s.comments);
+  }
+ }).catch(()=>{});
+}
+})();

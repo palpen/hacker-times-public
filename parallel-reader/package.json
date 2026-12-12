@@ -1,0 +1,12 @@
+{
+  "name": "hacker-times-next",
+  "version": "1.0.0",
+  "private": true, "type":"module",
+  "engines":{"node":">=22.18"},
+  "scripts": {
+    "dev":"node --use-env-proxy scripts/dev.mjs",
+    "build":"node scripts/build.mjs && node scripts/validate-artifact.mjs",
+    "test":"node --test test/*.test.mjs"
+  },
+  "devDependencies": {"esbuild":"0.25.12"}
+}

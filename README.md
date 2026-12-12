@@ -16,6 +16,14 @@ No license for the original project code is asserted. See `THIRD_PARTY_NOTICES.m
 
 The hosting manifest intentionally has no `project_id`. Register and configure your own new Site, keep runtime owner configuration private, and leave mutation enablement off until authentication and storage are verified. The empty migration seed manifest is deliberate; existing production retirement state must never be reset using this demo.
 
+## Parallel reader
+
+The [parallel edition](https://hacker-times-next.pspenano.chatgpt.site/) runs a separate
+Worker. Its [source and setup instructions](parallel-reader/README.md) live in
+`parallel-reader/`. The reader fetches published editions from the public API and
+keeps its own archive and discussion cache. The production workflows at the root
+of this repository do not deploy the parallel reader.
+
 ## Production releases
 
 `main` is the production release branch. **Check production** runs automatically
