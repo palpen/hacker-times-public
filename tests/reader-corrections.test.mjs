@@ -76,6 +76,28 @@ test('the public form can only submit a report, never select an inbox operation'
   assert.equal(reports[0].reason, reason);
 });
 
+test('a resolution frees queue space without resetting the rolling per-story limit', async (t) => {
+  const { db, post } = fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const send = (i) => post('report', { id: 42, reason: 'Fictional report ' + i });
+  assert.equal((await send(0)).status, 200);
+  assert.equal((await send(0)).status, 429);
+  now += 1000;
+  for (let i = 1; i < 20; i++) assert.equal((await send(i)).status, 200);
+  assert.equal((await send(20)).status, 429);
+  const { reports: [{ reason, ...receipt }] } = await (await post('review')).json();
+  assert.equal((await post('resolve', receipt)).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM reader_reports').get().n, 19);
+  assert.equal((await send(20)).status, 429);
+  assert.equal((await post('report', { id: 43, reason })).status, 200);
+  now += 86400000 - 1001;
+  assert.equal((await send(20)).status, 429);
+  now++;
+  assert.equal((await send(20)).status, 200);
+  assert.equal((await send(21)).status, 429);
+});
+
 test('review is bounded and resolving requires precisely one current receipt', async (t) => {
   const { db, post, paused } = fixture(t);
   for (let id = 1; id <= 21; id++) {

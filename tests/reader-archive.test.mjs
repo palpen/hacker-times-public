@@ -324,6 +324,48 @@ test('a different publication on the same date does not authorize the migration'
   assert.deepEqual(await call('reader-search', { q: 'Intentd-Java' }), []);
 });
 
+test('redeploy fills same-day gaps left by a rollback even when that date was indexed', async () => {
+  const storage = new Store();
+  await start(storage);
+  const day = '2026-12-13';
+  const first = issue(1, day, [story(1)]);
+  const during = issue(2, day, [story(2), story(3)]);
+  const last = issue(3, day, [story(3, { comments: 99 })]);
+  first.edition.generatedAt = day + 'T10:00:00.000Z';
+  during.edition.generatedAt = day + 'T11:00:00.000Z';
+  during.edition.discussionHighlights = { basePublicationVersion: first.version };
+  last.edition.discussionHighlights = { basePublicationVersion: during.version };
+  await save(storage, first);
+  // The previous Worker updates publication pointers without a reader index.
+  await save(storage, during, true);
+  await save(storage, last, true);
+  const restarted = await start(storage);
+  storage.reads.length = 0;
+  assert.deepEqual(await restarted('reader-story', { id: 2 }), story(2));
+  assert.ok(!storage.reads.includes('version/' + first.version + '/count'));
+  assert.deepEqual(
+    (await restarted('reader-search')).map((s) => [s.id, s.comments]),
+    [[3, 99], [2, 5], [1, 5]],
+  );
+  assert.equal((await restarted('edition', { date: day, reader: true })).version, last.version);
+});
+
+test('archive section filters enforce Games-only scope and versioned Games evidence', async () => {
+  const storage = new Store();
+  const call = await start(storage);
+  await save(storage, issue(1, today, [
+    story(1, { gamesTopicVersion: 1, gamesOnly: true, topics: ['Games', 'Technology'] }),
+    story(2, { gamesTopicVersion: 1, category: 'Games', topics: [] }),
+    story(3, { gamesTopicVersion: 1 }),
+    story(4, { category: 'Games', topics: [] }),
+  ]));
+  const ids = async (category) => (await call('reader-search', { options: { category } })).map(s => s.id);
+  assert.deepEqual(await ids('Software'), [3]);
+  assert.deepEqual(await ids('Technology'), []);
+  assert.deepEqual(await ids('Games'), [4, 3, 1]);
+  assert.deepEqual(await ids(''), [4, 3, 2, 1]);
+});
+
 test('delayed rollout restores reviewed dates already outside the API window without reviving arbitrary blobs', async () => {
   const storage = new Store();
   const call = await start(storage);

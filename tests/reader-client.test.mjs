@@ -14,7 +14,7 @@ const bundle = await build({
 const moduleURL = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64');
 const {readerAsset} = await import(moduleURL);
 const request = (path,opts) => new Request('https://example.com' + path,opts);
-const client = await readerAsset(request('/reader.js?v=13')).text();
+const client = await readerAsset(request('/reader.js?v=14')).text();
 const theme = await readerAsset(request('/theme.js')).text();
 
 test('production serves only the requested reader resources and reuses the licensed masthead',async()=>{
@@ -120,6 +120,38 @@ test('scrolling to the visible front-page footer advances only tracked reading p
   scroll(1100);
   assert.deepEqual(progress(),{...previous,saved,base:{time:20,front:[2,3],done:true},
     discussions:{2:9,6:3}});
+});
+
+test('pagination and nested replies keep the freshness of a refreshed discussion', async () => {
+  let expand;
+  const nodes = {
+    '#issue': {textContent:JSON.stringify({stories:[{id:42}],front:[42]})},
+    '#comments': {dataset:{id:42},hasAttribute:()=>false},
+    '#discussion': {addEventListener(type,fn){if(type==='click')expand=fn}},
+    '#count': {}, '#comments h2': {}, '#menu-toggle': {setAttribute(){}},
+    '#search-toggle': {setAttribute(){}}, '#menu-panel': {}, '#quick-search': {}, '#theme': {},
+  };
+  const document = {querySelector:s=>nodes[s]??null,querySelectorAll:()=>[],addEventListener(){}};
+  const calls = [];
+  const fetch = async url => {
+    calls.push(url);
+    return Response.json({total:12, comments:[], more:true, refreshedAt:12345});
+  };
+  runInNewContext(client, {
+    window:new EventTarget(), document, fetch, AbortSignal,
+    location:{pathname:'/story/42',hash:'#comments'},
+    localStorage:{getItem:()=>null,setItem(){}}, IntersectionObserver:class {observe(){}},
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  for (const dataset of [{parent:42,offset:10,depth:0}, {parent:51,offset:2,depth:1}]) {
+    expand({target:{closest:()=>({dataset})}});
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  assert.deepEqual(calls, [
+    '/api/discussion/42?parent=42&offset=0&sort=ranked&refresh=1',
+    '/api/discussion/42?parent=42&offset=10&sort=ranked&since=12345',
+    '/api/discussion/42?parent=51&offset=2&sort=ranked&since=12345',
+  ]);
 });
 
 test('a focused thread survives startup and a correction uses a same-origin form request',async()=>{

@@ -1399,6 +1399,9 @@ test('production reader serves published stories and keeps private feedback out 
    assert.equal((await post(inbox,'resolve',exact)).status,200);
    assert.equal((await post(inbox,'resolve',exact)).status,409);
    assert.deepEqual(await (await post(inbox,'review',{})).json(),{reports:[],next:null});
+   // The resolved report still counts for 24 hours in real workerd SQLite.
+   for (let i=1;i<20;i++) assert.equal((await submit({reason:'Fictional report '+i})).status,200);
+   assert.equal((await submit({reason:'Over the daily limit'})).status,429);
    assert.deepEqual(await s.call('root'),before);
  } finally { await mf.dispose(); }
 });

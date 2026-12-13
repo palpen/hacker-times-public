@@ -53,6 +53,13 @@ export class CorrectionInbox {
       id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, reason TEXT NOT NULL,
       created INTEGER NOT NULL, UNIQUE (story_id, reason)
     )`);
+    // Transfer only the rate-limit metadata in the same statement that removes
+    // a reviewed report. Pending rows already count toward the rolling limit.
+    sql.exec('CREATE TABLE IF NOT EXISTS reader_resolved (story_id INTEGER NOT NULL, created INTEGER NOT NULL)');
+    sql.exec('CREATE INDEX IF NOT EXISTS reader_resolved_expiry ON reader_resolved(created)');
+    sql.exec('CREATE INDEX IF NOT EXISTS reader_resolved_story ON reader_resolved(story_id, created)');
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS reader_count_resolution AFTER DELETE ON reader_reports
+      BEGIN INSERT INTO reader_resolved (story_id, created) VALUES (OLD.story_id, OLD.created); END`);
   }
 
   private async review(args: Record<string, unknown>) {
@@ -134,17 +141,22 @@ export class CorrectionInbox {
       return Response.json({ error: invalid }, { status: 400 });
     }
     const now = Date.now();
+    const cutoff = now - 86400000;
+    this.sql.exec('DELETE FROM reader_resolved WHERE created <= ?', cutoff);
     // One atomic statement. The bounded queue never evicts unreviewed reports.
     const inserted = this.sql.exec(
       `INSERT OR IGNORE INTO reader_reports (story_id, reason, created)
       SELECT ?, ?, ?
       WHERE (SELECT COUNT(*) FROM reader_reports) < 1000
-        AND (SELECT COUNT(*) FROM reader_reports WHERE story_id = ? AND created > ?) < 20`,
+        AND (SELECT COUNT(*) FROM reader_reports WHERE story_id = ? AND created > ?)
+          + (SELECT COUNT(*) FROM reader_resolved WHERE story_id = ? AND created > ?) < 20`,
       id,
       reason,
       now,
       id,
-      now - 86400000,
+      cutoff,
+      id,
+      cutoff,
     );
     return inserted.rowsWritten
       ? Response.json({ message: 'Thank you. Your report is in the review queue.' })

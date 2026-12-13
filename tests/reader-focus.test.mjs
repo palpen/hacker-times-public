@@ -113,8 +113,14 @@ test('manual refresh bypasses memoized ranked and newest reads', async () => {
   assert.equal((await discussion(story, f)).total, 34);
   assert.equal((await discussion(story, { ...f, fresh: true })).total, 82);
   f.items[10].descendants = 83;
-  assert.equal((await discussion(story, { ...f, fresh: true, sort: 'newest' })).total, 83);
-  assert.equal(f.calls.length, 6);
+  const newest = await discussion(story, { ...f, fresh: true, sort: 'newest' });
+  assert.equal(newest.total, 83);
+  // Each read loads both story sources. Newest also checks five candidate comments.
+  const storyReads = f.calls.filter(({ url }) => /\/10(?:\.json)?$/.test(url));
+  assert.equal(storyReads.length, 6);
+  assert.equal(f.calls.length - storyReads.length, 5);
+  assert.ok(f.calls.slice(2).every(({ init }) => init.cache === 'no-store'));
+  assert.deepEqual(newest.comments.map((row) => row.id), [11]);
 });
 test('current HN branch membership and recursive totals', { skip: !process.env.LIVE_HN }, async () => {
   for (const [id, k, author] of [

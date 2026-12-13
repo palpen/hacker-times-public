@@ -1,4 +1,5 @@
 import type { Story } from '../contracts';
+import { inStorySection } from '../games-topic';
 import { normalizeArticleUrl } from '../lead-retirement';
 import { readBlob, type Store } from '../production/storage';
 import type { Publication, Root } from '../production/types';
@@ -27,7 +28,9 @@ const bounded = (n: unknown, fallback: number, max: number) =>
 type SearchRecord = { body: string; key: string; categories: string[]; title: string };
 function indexStory(s: Story): SearchRecord {
   const copy = edit(s);
-  const categories = [s.category, ...(s.topics ?? [])].map(normalize);
+  const categories = [s.category, ...(s.topics ?? [])]
+    .filter((topic) => inStorySection(s, topic))
+    .map(normalize);
   const fields = new Set([
     s.title,
     s.headline,
@@ -143,7 +146,7 @@ export class ReaderArchive {
   // Bridge any intraday updates between review and release. The publisher
   // validates the predecessor of each immutable discussion snapshot during
   // commit. Never enumerate blobs or accept a reader-supplied version.
-  private async predecessors(store: Store, root: Root, current: Publication) {
+  private async predecessors(store: Store, root: Root, current: Publication, known?: string) {
     const day = current.edition.editionDate!;
     let previous = current.version === root.version ? root.previous : undefined;
     let edition = current.edition;
@@ -152,7 +155,7 @@ export class ReaderArchive {
     for (let i = 0; i < 48; i++) {
       if (day >= carryover.day && edition.generatedAt > carryover.generatedAt)
         previous ??= edition.discussionHighlights?.basePublicationVersion;
-      if (!previous || previous === carryover.version || !/^e-[a-f0-9]{24}$/.test(previous)) break;
+      if (!previous || previous === known || previous === carryover.version || !/^e-[a-f0-9]{24}$/.test(previous)) break;
       const prior = await readBlob<Publication>(store, 'version/' + previous);
       if (
         prior?.version !== previous ||
@@ -178,19 +181,18 @@ export class ReaderArchive {
     if (known === version) return;
     const current = await readBlob<Publication>(store, 'version/' + version);
     if (current?.version !== version || current.edition.editionDate !== day) return;
-    if (!known) {
-      if (day === carryover.day && current.edition.generatedAt >= carryover.generatedAt) {
-        const anchor =
-          version === carryover.version
-            ? current
-            : await readBlob<Publication>(store, 'version/' + carryover.version);
-        if (this.matchesAnchor(anchor)) {
-          this.importAppearances();
-          if (anchor !== current) this.index(anchor);
-        }
+    if (!known && day === carryover.day && current.edition.generatedAt >= carryover.generatedAt) {
+      const anchor =
+        version === carryover.version
+          ? current
+          : await readBlob<Publication>(store, 'version/' + carryover.version);
+      if (this.matchesAnchor(anchor)) {
+        this.importAppearances();
+        if (anchor !== current) this.index(anchor);
       }
-      await this.predecessors(store, root, current);
     }
+    // A reverted publisher may have issued several updates since we last indexed this day.
+    await this.predecessors(store, root, current, known);
     this.index(current);
   }
 

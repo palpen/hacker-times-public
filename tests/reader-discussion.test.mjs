@@ -28,8 +28,14 @@ function source(n = 12) {
   const data = {
     index: { id: 670, type: 'story', author: 'maker', children },
     670: { id: 670, type: 'story', by: 'maker', kids: children.map((c) => c.id).reverse(), descendants: n + 3 },
-    701: { id: 701, type: 'comment', parent: 670, by: 'reader701', kids: [813, 811, 812] },
   };
+  for (const row of children.flatMap((c) => [c, ...c.children])) {
+    data[row.id] = {
+      id: row.id, type: 'comment', parent: row.parent_id, by: row.author,
+      time: row.created_at_i, text: row.text, kids: row.children.map((c) => c.id),
+    };
+  }
+  if (n) data[701].kids = [813, 811, 812];
   const urls = [];
   async function fetcher(url) {
     urls.push(url);
@@ -80,6 +86,55 @@ test('newest includes nested replies and suppresses duplicate previews', async (
   assert.ok(page.comments.every((c) => !c.replies.length));
 });
 
+test('newest drops removed branches and verifies each displayed item against HN', async () => {
+  const { data, fetcher, urls } = source(3);
+  data[670].kids = [701, 702];
+  data[702].dead = true;
+  data[813].deleted = true;
+  data[812].parent = 999;
+  data[811].text = 'An edited reply.';
+  const page = await discussion(story, { fetcher, sort: 'newest' });
+  assert.deepEqual(page.comments.map((row) => row.id), [811, 701]);
+  assert.equal(page.comments[0].text, 'An edited reply.');
+  assert.ok(!urls.some((url) => url.endsWith('703.json')));
+  data[670].kids = [];
+  data[670].descendants = 0;
+  const empty = await discussion(story, { fetcher, sort: 'newest', fresh: true });
+  assert.deepEqual(empty.comments, []);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.unavailable, false);
+});
+
+test('newest limits verification to one page and never falls back to stale text', async () => {
+  const { data, fetcher, urls } = source(30);
+  delete data[813];
+  const page = await discussion(story, { fetcher, sort: 'newest' });
+  assert.equal(page.comments.length, 9);
+  assert.equal(page.more, true);
+  assert.equal(urls.length, 12);
+  assert.ok(!page.comments.some((c) => c.id === 813));
+});
+
+test('a refresh replaces cached order and protects pagination on a different Worker', async (t) => {
+  const { data, fetcher } = source(11);
+  let now = 1000000;
+  t.mock.method(Date, 'now', () => now);
+  const otherWorker = (url) => fetcher(url);
+  for (const worker of [fetcher, otherWorker]) await discussion(story, { fetcher: worker });
+  now += 1000;
+  data[670].kids.unshift(712);
+  data[670].descendants++;
+  data.index.children.push(child(712));
+  const first = await discussion(story, { fetcher, fresh: true });
+  assert.equal(first.refreshedAt, now);
+  for (const options of [{ fetcher }, { fetcher: otherWorker, since: first.refreshedAt }]) {
+    const more = await discussion(story, { ...options, offset: 10 });
+    assert.equal(more.total, first.total);
+    assert.deepEqual(first.comments.concat(more.comments).map((c) => c.id), data[670].kids);
+    assert.equal(more.more, false);
+  }
+});
+
 test('unavailable, invalid and unrelated items cannot inject a quote', async () => {
   const { fetcher, data, urls } = source(2);
   data.index.children[0].children[0].parent_id = 703;
@@ -119,6 +174,33 @@ test('official fallback is bounded during an index outage', async () => {
   assert.ok(result.more);
   assert.equal(urls.length, 12);
   assert.ok((await discussion(story, { fetcher, sort: 'newest' })).unavailable);
+});
+
+test('official fallback follows verified nested replies and rejects broken or cyclic chains', async () => {
+  const setup = () => {
+    const f = source(1);
+    delete f.data.index;
+    f.data[811].kids = [901];
+    f.data[901] = { id: 901, type: 'comment', parent: 811, by: 'writer', time: 123, text: 'Nested.' };
+    return f;
+  };
+  const { fetcher } = setup();
+  const first = await discussion(story, { fetcher });
+  const replies = await discussion(story, { fetcher, parentId: first.comments[0].id });
+  const parentId = replies.comments.find((row) => row.childCount).id;
+  const deep = await discussion(story, { fetcher, parentId });
+  assert.deepEqual(deep.comments.map((row) => row.id), [901]);
+  for (const change of [
+    (data) => { data[701].kids = []; },
+    (data) => { data[670].kids = []; },
+    (data) => { data[701].deleted = true; },
+    (data) => { data[701].parent = 811; },
+  ]) {
+    const f = setup();
+    change(f.data);
+    assert.equal((await discussion(story, { fetcher: f.fetcher, parentId })).unavailable, true);
+    assert.ok(!f.urls.some((url) => url.endsWith('901.json')));
+  }
 });
 
 const question = 'Why do people still ship the whole interpreter when a small adapter does the same job?';

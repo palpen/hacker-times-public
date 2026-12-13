@@ -200,3 +200,36 @@ test('missing articles offer a route home and keep HTTP 404', async () => {
   assert.equal(await (await get('/story/1111', { method: 'HEAD' })).text(), '');
   assert.equal((await get('/api/discussion/1111')).status, 404);
 });
+
+test('topic pages honor Games-only scope, explicit evidence and the ranked Games limit', async () => {
+  const game = (id, changes = {}) => ({
+    ...stories[0], id, category: 'Software', gamesTopicVersion: 1,
+    topics: ['Games'], editorialScore: id, placement: 'section-only', ...changes,
+  });
+  const sample = {
+    ...edition,
+    stories: [
+      game(1, { gamesOnly: true, editorialScore: 100 }),
+      game(2, { category: 'Games', topics: [], editorialScore: 200 }),
+      ...Array.from({ length: 16 }, (_, i) => game(i + 3)),
+    ],
+  };
+  const sections = async (topic) => {
+    const response = await worker.fetch(new Request(origin + '/section/' + topic), {
+      NEWSROOM: {
+        idFromName: (name) => name,
+        get: () => ({ fetch: () => Response.json({ edition: sample, version }) }),
+      },
+    });
+    assert.equal(response.status, 200);
+    return [...(await response.text()).matchAll(/data-story="(\d+)"/g)].map(m => Number(m[1]));
+  };
+  const software = await sections('software');
+  assert.equal(software.length, 16);
+  assert.ok(!software.includes(1));
+  const games = await sections('games');
+  assert.equal(games.length, 16);
+  assert.ok(games.includes(1));
+  assert.ok(!games.includes(2));
+  assert.ok(!games.includes(3));
+});

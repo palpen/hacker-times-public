@@ -42,4 +42,7 @@ binding to `https://reader.internal/resolve`. Include only `id`, `storyId`,
 A 200 response confirms that the inbox deleted that report. This operation
 does not edit the story. On 409, review the current queue again. On 503,
 leave the report pending until mutations resume. The queue stops accepting
-new reports at 1,000 pending entries.
+new reports at 1,000 pending entries. Each story can receive up to 20 reports
+in a rolling 24-hour window. Resolving a report deletes its text and keeps
+only the story ID and submission time for that limit. The next submission
+clears expired timestamps.
