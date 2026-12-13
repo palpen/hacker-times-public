@@ -4,7 +4,7 @@
 
 [![Hacker Times front page, captured November 14, 2026](docs/images/hacker-times-front-page.jpg)](https://hackertimes.ca/)
 
-For the independent Cloudflare reader and publisher, start with [PRODUCTION_BACKEND.md](PRODUCTION_BACKEND.md), [CLOUDFLARE_SCHEDULE.md](CLOUDFLARE_SCHEDULE.md), and the [Sites/Cloudflare reader parity review](READER_PARITY.md). The standalone `worker/production.ts` exposes read-only reader routes; the managed Sites authentication instructions below describe the separate `worker/index.ts` runtime.
+The production site runs [`worker/production.ts`](worker/production.ts). It renders published editions with the [reader](lib/reader/routes.mjs) and accepts private correction reports. See the [production reader review guide](PRODUCTION_BACKEND.md#reviewing-the-production-reader) and [release runbook](CLOUDFLARE_SCHEDULE.md). The managed Sites instructions below apply to the separate `worker/index.ts` runtime.
 
 A newspaper-style reader with bounded Hacker News collection, editorial publication, topic desks, archives and discussion highlights. Built on Vinext and Cloudflare Workers.
 

@@ -5,14 +5,15 @@ import {isDeepStrictEqual} from 'node:util';
 import {validateDispatchContext, validateReleaseContext, validateStagingConfig} from './validate-staging-config.mjs';
 
 const flags = ['MUTATIONS_ENABLED', 'LIVE_FETCH_ENABLED', 'PUBLICATION_ENABLED',
-  'SCHEDULE_ENABLED', 'AUTO_EDITORIAL_ENABLED', 'MODEL_API_ENABLED', 'DEVELOPING_NEWS_ENABLED'];
+  'SCHEDULE_ENABLED', 'AUTO_EDITORIAL_ENABLED', 'MODEL_API_ENABLED'];
 
 export function validateScheduledConfig(config) {
   // Only activation and the half-hour cron differ from the existing reviewed
   // Worker. Preserve its namespace, budgets, model, rates and approved custom domains.
-  if (!['true','false'].includes(config?.vars?.EDITORIAL_ILLUSTRATION_ENABLED) || !flags.every(key => config?.vars?.[key] === 'true') ||
+  if (config?.vars?.DEVELOPING_NEWS_ENABLED !== 'false' ||
+      !['true','false'].includes(config?.vars?.EDITORIAL_ILLUSTRATION_ENABLED) || !flags.every(key => config?.vars?.[key] === 'true') ||
       !isDeepStrictEqual(config?.triggers, {crons: ['*/30 * * * *']})) {
-    throw new Error('Scheduled configuration requires seven explicit live flags and one half-hour cron.');
+    throw new Error('Scheduled configuration requires six active publisher flags, disabled Developing News and one half-hour cron.');
   }
   const staging = structuredClone(config);
   for (const flag of flags) staging.vars[flag] = 'false';

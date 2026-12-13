@@ -1,0 +1,252 @@
+{
+  "day": "2026-12-12",
+  "version": "e-6489ac832577499d12546456",
+  "generatedAt": "2026-12-12T05:01:42.406Z",
+  "earlierDates": {
+    "2026-12-11": "e-d0d3f02395d266c4251265e6",
+    "2026-12-10": "e-a90cd95e13ddd5730d98cf14",
+    "2026-12-09": "e-a7e9c3e052c0842a49c1442e",
+    "2026-12-08": "e-586947a8555c49617f36c470",
+    "2026-12-07": "e-62f2340572709d1d43c09af0",
+    "2026-12-06": "e-4c93fa52611c20f622357157",
+    "2026-12-05": "e-18198739cf23ffc0508f0305",
+    "2026-12-04": "e-83407681c245c0c232ac8ec7",
+    "2026-12-03": "e-5a11c138dd64eec7e0b467aa",
+    "2026-12-02": "e-7e10e0f1e09a4d899d03f9a0",
+    "2026-12-01": "e-8d50e44a93cbf9c0154da393",
+    "2026-11-30": "e-1506892ec71759d494c2a0a0",
+    "2026-11-29": "e-d3a80e180996ddf970ce1fc3",
+    "2026-11-28": "e-f6f0f9412236c1e0eb9080f6",
+    "2026-11-27": "e-896d295ef59cbcaf0d78fd3a",
+    "2026-11-26": "e-7cf828897ff75fc85604237d",
+    "2026-11-25": "e-4b06cdb9891bacb1ff11c9cc",
+    "2026-11-24": "e-7ac0e33d614dd5d61dc32efd",
+    "2026-11-23": "e-4f3bddd7fb2dff6bbf76adb9",
+    "2026-11-22": "e-a96d286a62cf53d6e998b287",
+    "2026-11-21": "e-02d35b5d33fb419f1a3b5478",
+    "2026-11-20": "e-ff59860f48e67ee7ec4f58b5",
+    "2026-11-19": "e-3a7d4859a769d927e27c46d2",
+    "2026-11-18": "e-062175306abfbeab3d3f3eec",
+    "2026-11-17": "e-7ad85564fdbfbb4f0c9b1246",
+    "2026-11-16": "e-d7863b18abee34d61ff4c526",
+    "2026-11-15": "e-7e5ebc4e7304051f4cbd7229",
+    "2026-11-14": "e-f6ea42e762b45e5628a7c876",
+    "2026-11-13": "e-3be8a61de4afa52b09c0d384",
+    "2026-11-12": "e-80f06cfa23502b50396f8344"
+  },
+  "entries": [
+    {
+      "stamp": "2026-12-12T04:00:26.946Z",
+      "story": {
+        "id": 50730738,
+        "title": "NSA advises immediate transition to post-quantum cryptography",
+        "headline": "NSA advises immediate transition to post-quantum cryptography",
+        "summary": "",
+        "summarySource": "unavailable",
+        "shortSummary": "",
+        "url": "https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/",
+        "publisher": "nsa.gov",
+        "score": 2785,
+        "comments": 1302,
+        "time": 1796226747,
+        "category": "Science",
+        "image": null,
+        "imageAlt": "",
+        "imageCredit": "",
+        "articleStatus": "unavailable_http_403",
+        "topics": [],
+        "placement": "section-only"
+      }
+    },
+    {
+      "stamp": "2026-12-12T02:30:27.469Z",
+      "story": {
+        "id": 50833479,
+        "title": "A bill to provide for federal oversight of frontier AI [pdf]",
+        "headline": "Bill proposes federal oversight framework for frontier AI developers",
+        "summary": "The bill would set federal safety requirements for covered frontier AI developers and provide for testing, monitoring, incident reporting and enforcement.",
+        "summarySource": "article",
+        "shortSummary": "The bill would set federal safety requirements for covered frontier AI developers and provide for testing, monitoring, incident reporting and enforcement.",
+        "url": "https://sarajacobs.house.gov/imo/media/doc/safe_ai_act.pdf",
+        "publisher": "sarajacobs.house.gov",
+        "score": 445,
+        "comments": 348,
+        "time": 1796876675,
+        "category": "AI",
+        "image": null,
+        "imageAlt": "",
+        "imageCredit": "",
+        "articleStatus": "fetched",
+        "topics": [
+          "AI"
+        ],
+        "placement": "section-only"
+      }
+    },
+    {
+      "stamp": "2026-12-12T03:01:55.755Z",
+      "story": {
+        "id": 50841671,
+        "title": "Like Sabine Hossenfelder, I Was Offered Money to Tell You AI Will Kill Us",
+        "headline": "Like Sabine Hossenfelder, I Was Offered Money to Tell You AI Will Kill Us",
+        "summary": "",
+        "summarySource": "unavailable",
+        "shortSummary": "",
+        "url": "https://www.youtube.com/watch?v=claxN4oxDuY",
+        "publisher": "youtube.com",
+        "score": 127,
+        "comments": 88,
+        "time": 1796925836,
+        "category": "AI",
+        "image": null,
+        "imageAlt": "",
+        "imageCredit": "",
+        "articleStatus": "temporarily_rate_limited",
+        "topics": [
+          "AI"
+        ],
+        "placement": "section-only"
+      }
+    },
+    {
+      "stamp": "2026-12-12T03:01:55.755Z",
+      "story": {
+        "id": 50855832,
+        "title": "I asked my agent for a Kubernetes cluster. It built me Buubernetes",
+        "headline": "An AI agent builds a Kubernetes cluster from a short prompt",
+        "summary": "The status page ran in three replicas and displayed live Kubernetes data plus the request path from DNS through the gateway to a pod.",
+        "summarySource": "article",
+        "shortSummary": "The status page ran in three replicas and displayed live Kubernetes data plus the request path from DNS through the gateway to a pod.",
+        "url": "https://blog.nginx.org/blog/i-asked-my-agent-for-a-kubernetes-cluster-it-built-me-buubernetes-complete-with-nginx-gateway-fabric-your-agent-can-do-it-to",
+        "publisher": "NGINX Community Blog",
+        "score": 52,
+        "comments": 49,
+        "time": 1797008614,
+        "category": "Technology",
+        "image": "https://hackertimes.ca/images/d2b9bc2867125c7f1ba138ab39773bcfefc71f6bb5bd8bfbdf3cf47aa984c9f9",
+        "imageAlt": "Dark graphic titled “Agent-built Kubernetes,” with small isometric illustrations of connected servers, Kubernetes components, and a person at a computer.",
+        "imageCredit": "NGINX Community Blog",
+        "articleStatus": "fetched",
+        "topics": [],
+        "placement": "section-only"
+      }
+    },
+    {
+      "stamp": "2026-12-12T02:00:27.511Z",
+      "story": {
+        "id": 50861405,
+        "title": "Interactive Map of Music Genres",
+        "headline": "BeatGrove maps music genres by scene and sound",
+        "summary": "BeatGrove’s interactive map groups music genres by family and scene, and lets visitors play artists and explore related styles.",
+        "summarySource": "article",
+        "shortSummary": "BeatGrove’s interactive map groups music genres by family and scene, and lets visitors play artists and explore related styles.",
+        "url": "https://beatgrove.online",
+        "publisher": "BeatGrove",
+        "score": 3,
+        "comments": 0,
+        "time": 1797036777,
+        "category": "Culture",
+        "image": null,
+        "imageAlt": "",
+        "imageCredit": "",
+        "articleStatus": "fetched",
+        "topics": [],
+        "placement": "section"
+      }
+    },
+    {
+      "stamp": "2026-12-12T02:30:27.469Z",
+      "story": {
+        "id": 50861575,
+        "title": "Intentd-Java: Porting 500k loc from Rust to Java",
+        "headline": "Intentd-Java: Porting 500,000 Lines of Rust to Java",
+        "summary": "The page description refers to porting 500,000 lines of code from Rust to Java.",
+        "summarySource": "page_description",
+        "shortSummary": "The page description refers to porting 500,000 lines of code from Rust to Java.",
+        "url": "https://twitter.com/sampullara/status/2131183020489208274",
+        "publisher": "X (formerly Twitter)",
+        "score": 4,
+        "comments": 0,
+        "time": 1797038379,
+        "category": "Software",
+        "image": "https://hackertimes.ca/images/bdddf68e371d265ac36ccaf36219f9e95bf2daa594b1b93d2c5e131cfa1c9876",
+        "imageAlt": "Illustration of a cartoon character at a computer between Rust and Java logos, with code screens and small robots labeled .rs and .java.",
+        "imageCredit": "X (formerly Twitter)",
+        "articleStatus": "fetched",
+        "topics": [],
+        "placement": "section-only"
+      }
+    },
+    {
+      "stamp": "2026-12-12T04:30:27.501Z",
+      "story": {
+        "id": 50862310,
+        "title": "The US Commerce Department imposes export restrictions on quantum computing",
+        "headline": "US proposes export controls on quantum computing technology",
+        "summary": "Covered items include cryogenic computer-design software, large-scale cooling systems and other infrastructure needed for quantum computing.",
+        "summarySource": "article",
+        "shortSummary": "Covered items include cryogenic computer-design software, large-scale cooling systems and other infrastructure needed for quantum computing.",
+        "url": "https://telecom.economictimes.indiatimes.com/news/internet/us-to-impose-export-controls-on-quantum-computing-technology/136670748",
+        "publisher": "ETTelecom.com",
+        "score": 3,
+        "comments": 1,
+        "time": 1797045819,
+        "category": "Science",
+        "image": null,
+        "imageAlt": "",
+        "imageCredit": "",
+        "articleStatus": "fetched",
+        "topics": [],
+        "placement": "section-only"
+      }
+    },
+    {
+      "stamp": "2026-12-12T01:30:27.175Z",
+      "story": {
+        "id": 50860085,
+        "title": "OpenAI is looking to IPO in early 2027",
+        "headline": "OpenAI privately targets first half of 2027 for IPO readiness",
+        "summary": "OpenAI has privately told IPO-industry contacts it hopes to be ready to go public in the first half of 2027, according to the report.",
+        "summarySource": "article",
+        "shortSummary": "OpenAI has privately told IPO-industry contacts it hopes to be ready to go public in the first half of 2027, according to the report.",
+        "url": "https://www.businessinsider.com/openai-to-aim-for-a-first-half-of-2027-2026-12",
+        "publisher": "Business Insider",
+        "score": 11,
+        "comments": 0,
+        "time": 1797027252,
+        "category": "Business",
+        "image": "https://hackertimes.ca/images/17fae019dd7d663f5abd8d820f2ade73e5faeccde19b332c83af823d7d2f2485",
+        "imageAlt": "A man in a dark sweater speaks into a microphone and gestures against a blue backdrop.",
+        "imageCredit": "Business Insider",
+        "articleStatus": "fetched",
+        "topics": [
+          "AI"
+        ],
+        "placement": "section"
+      }
+    },
+    {
+      "stamp": "2026-12-12T01:30:27.175Z",
+      "story": {
+        "id": 50856923,
+        "title": "Dark Mode for HN (Request)",
+        "headline": "Hacker News user asks for a dark mode",
+        "summary": "The author asks whether Hacker News can have a dark mode, and provides no further details.",
+        "summarySource": "hn_post",
+        "shortSummary": "The author asks whether Hacker News can have a dark mode, and provides no further details.",
+        "url": "https://news.ycombinator.com/item?id=50856923",
+        "publisher": "Hacker News",
+        "score": 234,
+        "comments": 125,
+        "time": 1797013253,
+        "category": "Technology",
+        "image": null,
+        "imageAlt": "",
+        "imageCredit": "",
+        "articleStatus": "hn_self_post",
+        "topics": [],
+        "placement": "discussion"
+      }
+    }
+  ]
+}

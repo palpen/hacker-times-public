@@ -1,11 +1,28 @@
-# Developing News
+# Developing News retirement
+
+The production reader no longer shows Developing News. Requests to
+`/developing-news` and its timeline pages redirect permanently to `/` (301).
+The former `/api/developing-news` routes return 404. Existing
+`/api/comments?storyId=…&developingStory=…` links can still read discussions
+when the private registry confirms the story belongs to a published timeline.
+
+The half-hour publisher continues refreshing the main edition. It no longer
+sends `/tick` to the tracker, and both deployment configurations require
+`DEVELOPING_NEWS_ENABLED` to be `"false"`. Pending tracker alarms exit before
+fetching articles, making model calls or scheduling more work. The existing
+`DevelopingNews` binding, SQLite records and `developing-news-v1` migration
+remain intact. Retirement requires no new migration.
+
+The rest of this document describes the former feature and its local fixtures.
+
+## Former reader experience
 
 Readers get a small collection of ongoing stories, a brief explanation of the
 section, and permanent pages with source-linked timelines and links to the original Hacker News discussions. Quiet stories move to
 Earlier coverage; their URLs and history remain available. The reader never sees
 model scores, thresholds, prompts, or operational details.
 
-## System boundaries
+## Historical system boundaries
 
 ```
 Published editions ──> indexed article inbox ──> hourly bounded assessment
@@ -23,11 +40,10 @@ Published editions ──> indexed article inbox ──> hourly bounded assessme
 ```
 
 `DevelopingNews` is a separate SQLite Durable Object in the existing Worker. Its
-alarms and storage are independent of `Newsroom` and never block edition
-publication. The existing half-hour cron ingests published edition metadata;
-model assessment runs once per UTC clock hour in resumable, one-article alarm
-checkpoints. The half-hour wake-up within an already assessed hour is a no-op;
-completion a few minutes after the hour does not cause cadence drift. It checks up to five active stories and five shortlisted articles.
+alarms and storage are independent of `Newsroom`. Before retirement, the
+half-hour cron ingested published edition metadata. Model assessment ran once
+per UTC clock hour in resumable, one-article alarm checkpoints. Each run checked
+up to five active stories and five shortlisted articles.
 A seven-day inbox preserves candidates between editions. Unavailable candidates
 back off for 48 hours and leave the shortlist after three failures, so blocked
 publishers cannot monopolize discovery. The inbox prioritizes indexed
@@ -75,32 +91,12 @@ ledger; the feature does not increase either cap. The front-page runner has
 priority while it owns the lease. Exact source/shortlist checkpoints survive
 restarts. Completed requests are reused; uncertain exact requests remain charged
 and are not replayed. Provider bodies and secrets never appear in application logs.
-Full request/response journals remain private for 30 days; permanent timelines
-retain source links and content hashes. Newsroom's existing budget records have
-independent retention. Monitor storage growth and take regular namespace backups.
+Completed assessments previously pruned private request and response records
+older than 30 days. That cleanup ran inside the tracker, so retirement also
+stops the cleanup. Existing journals stay private. Newsroom's budget records
+have independent retention.
 
-## Release and operation
-
-The additive `developing-news-v1` migration introduces `DevelopingNews`; it never
-renames or resets `NEWSROOM`. The active configuration enables
-`DEVELOPING_NEWS_ENABLED`; the paused configuration disables it. Existing
-publication, schedule, source, model and mutation switches must also be enabled.
-It uses the Worker's existing `OPENAI_API_KEY` server-side; no browser credential
-or new public administration endpoint is introduced.
-
-Release through the existing production release process after reviewing the
-feature diff with any other pending changes. A new installation initially shows
-an honest empty state; its first successful hourly batch populates the section.
-No sample stories or old experiment results are imported into production.
-
-Public routes:
-
-- `/developing-news` and `/developing-news/:id`
-- `/api/developing-news` and `/api/developing-news/:id`
-
-The front-page response adds the section to the persisted current edition without
-rewriting immutable edition records. Historical editions link to Developing News
-but do not embed today's active roster.
+## Historical diagnostics
 
 `hacker_times.developing_news` logs report completed/deferred runs and bounded
 counts, including runs where every candidate fails. Candidate failures record
@@ -111,7 +107,7 @@ forward it. Private SQLite `dn_state` records hold the last plan and failed work
 `dn_requests` holds request/response audits. A deferred run leaves the prior
 published roster readable. No source/model work occurs on reader requests.
 
-## Verify and preview
+## Verify and preview the legacy fixtures locally
 
 ```
 node scripts/build-edition-assets.mjs
