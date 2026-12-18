@@ -130,3 +130,35 @@ test('publisher safety hold sends one review email and withholds the recovery li
   assert.ok(!emails[0].text.includes('recover-expired-edition.yml'));
  }finally{globalThis.fetch=originalFetch;Date.now=originalNow;}
 });
+
+test('budget mail names each limit, retries failed delivery and deduplicates UTC periods independently',async()=>{
+ const data=new Map(),emails=[],storage={get:async key=>structuredClone(data.get(key)),put:async(key,value)=>data.set(key,structuredClone(value))};
+ const originalFetch=globalThis.fetch,originalNow=Date.now;
+ let now=Date.parse('2026-12-31T23:55:00Z'),fail=false;
+ const previousDay={period:'2026-12-31',limitMicroUsd:1_500_000};
+ const previousMonth={period:'2026-12',limitMicroUsd:5_000_000};
+ let budgetLimitHits={daily:previousDay,monthly:previousMonth};
+ const env={ALERT_TO:'ops@example.com',ALERT_FROM:'alerts@example.com',PUBLISHER_RECOVERY:{read:async()=>({candidate:null,safetyHoldAt:null,recovery:null,budgetLimitHits})},EMAIL:{send:async message=>{
+  if(fail)throw Error('fictional failure');emails.push(message);
+ }}};
+ let monitor=new SiteMonitor({storage},env);
+ const tick=()=>monitor.fetch(new Request('https://internal/tick',{method:'POST',body:JSON.stringify({scheduledTime:now})}));
+ const advance=()=>{now+=300_000;return tick();};
+ Date.now=()=>now;
+ globalThis.fetch=async url=>url.endsWith('/readyz')?Response.json({status:'ready',generatedAt:new Date(now).toISOString(),publicationVersion:'e-'+'b'.repeat(24)}):new Response(null,{status:200});
+ try{
+  fail=true;await assert.rejects(tick,/Monitor email failed/);
+  assert.equal(data.get('state').publisherMail,undefined);
+  fail=false;monitor=new SiteMonitor({storage},env);
+  await advance();await advance();
+  assert.equal(emails.length,1);
+  assert.match(emails[0].subject,/Daily and monthly/);
+  assert.match(emails[0].text,/US\$1\.50/);assert.match(emails[0].text,/US\$5\.00/);
+  budgetLimitHits={daily:{...previousDay,period:'2027-01-01'},monthly:previousMonth};
+  await advance();await advance();
+  assert.equal(emails.length,2);assert.match(emails[1].subject,/Daily AI/);assert.doesNotMatch(emails[1].text,/US\$5/);
+  budgetLimitHits={...budgetLimitHits,monthly:{...previousMonth,period:'2027-01'}};
+  await advance();await advance();
+  assert.equal(emails.length,3);assert.match(emails[2].subject,/Monthly AI/);assert.doesNotMatch(emails[2].text,/US\$1/);
+ }finally{globalThis.fetch=originalFetch;Date.now=originalNow;}
+});

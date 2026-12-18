@@ -27,10 +27,21 @@ import {ILLUSTRATION_LABEL} from '../illustration-label';
 import {canIllustrate,isIllustrationRetryReason,illustrationKey,ILLUSTRATION_POLICY,ILLUSTRATION_RESERVE_MICRO_USD,ILLUSTRATION_LIMIT_PER_UTC_MONTH,type IllustrationResult} from './illustrations';
 import {publicFetchUrl} from '../reporting';
 import {imageHash,imageUrl,imageReviewKey,validImageAsset,cleanImageAlt,IMAGE_POLICY,type ImageAsset,type ImageResult} from './images';
-import type {PublisherRecoveryStatus,RecoveryCandidate,RecoveryReplacement} from '../publisher-recovery';
+import type {BudgetLimitHits,PublisherRecoveryStatus,RecoveryCandidate,RecoveryReplacement} from '../publisher-recovery';
 const empty=():Root=>({schema:1,revision:0,version:'empty',archives:{},ledger:{retiredIds:[],retiredKeys:[],observations:[]}});
 type CollectionFailure={scheduleSlot:string|null;attempts:number;failedAt:string;httpStatus:number;details:CollectionDetails|null;retryAt:string|null;recoveredAt:string|null};
 const collectionFailureKey='run/collection-failure';
+const budgetHitsKey='budget/latest-limit-hits';
+const maxDailyModelMicroUsd=1_500_000;
+async function recordBudgetDenial(store:Store,day:string,month:string,dailyLimit:number,monthlyLimit:number,dailyBlocked:boolean,monthlyBlocked:boolean){
+ const previous=await store.get<BudgetLimitHits>(budgetHitsKey)??{};
+ const next={...previous};
+ if(dailyBlocked&&previous.daily?.period!==day)next.daily={period:day,limitMicroUsd:dailyLimit};
+ if(monthlyBlocked&&previous.monthly?.period!==month)next.monthly={period:month,limitMicroUsd:monthlyLimit};
+ if(next.daily!==previous.daily||next.monthly!==previous.monthly)await store.put(budgetHitsKey,next);
+ // Return from the transaction so the observation commits; reject the call afterward.
+ return {budgetDenied:true as const};
+}
 function stamp(value:unknown):string {
  if(typeof value!=='string'||!Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value)throw new RequestError('Exact source timestamp required');return value;
 }
@@ -227,8 +238,9 @@ export class Newsroom {
      const asset=await readBlob<ImageAsset>(tx,'image-asset/'+hash);if(!asset)throw new RequestError('Image missing',503);return asset;
     }
     if(path==='/publisher-recovery-status'){
-     const audit=await lastRecovery(tx);
+     const audit=await lastRecovery(tx),budgetLimitHits=await tx.get<BudgetLimitHits>(budgetHitsKey);
      return {
+      ...(budgetLimitHits?{budgetLimitHits}:{}),
       candidate:this.automatic()&&this.env?.PUBLICATION_ENABLED==='true'?await recoveryCandidate(tx,root):null,
       safetyHoldAt:root.safetyStop?.recordedAt??null,
       recovery:audit?{id:audit.generatedAt,replacement:audit.replacement??null}:null,
@@ -296,7 +308,7 @@ export class Newsroom {
      if(!/^[a-f0-9]{64}$/.test(key)||![cost,dailyLimit,monthlyLimit].every(x=>Number.isSafeInteger(x)&&x>0)||cost>dailyLimit||dailyLimit>monthlyLimit)throw new RequestError('Invalid approved model budget');
      // Every text and image request shares these counters and hard server caps.
      const approvedMonth=Math.min(5_000_000,Number(this.env?.MODEL_MONTHLY_LIMIT_MICRO_USD||5_000_000));
-     const approvedDay=Math.min(1_000_000,Number(this.env?.MODEL_DAILY_LIMIT_MICRO_USD||1_000_000));
+     const approvedDay=Math.min(maxDailyModelMicroUsd,Number(this.env?.MODEL_DAILY_LIMIT_MICRO_USD||maxDailyModelMicroUsd));
      if(!Number.isSafeInteger(approvedMonth)||!Number.isSafeInteger(approvedDay)||monthlyLimit>approvedMonth||dailyLimit>approvedDay)throw new RequestError('Model budget exceeds approved total cap',429);
      if(args.generatedAt!==undefined){
       const at=stamp(args.generatedAt),snapshot=await snapshotAt(tx,at,root);
@@ -308,7 +320,7 @@ export class Newsroom {
      const prior=await tx.get<Reservation&{retryable?:boolean;history?:unknown[];details?:unknown;rejectedFailureAt?:string;retryAt?:number}>('model/'+key);
      if(prior&&!(prior.state==='failed'&&prior.retryable&&(prior.attempt??1)<MAX_EDITORIAL_ATTEMPTS&&(!prior.retryAt||Date.now()>=prior.retryAt)))return prior;
      const now=new Date().toISOString(),day=now.slice(0,10),month=now.slice(0,7),daily=await tx.get<number>('budget/day/'+day)??0,monthly=await tx.get<number>('budget/month/'+month)??0;
-     if(daily+cost>dailyLimit||monthly+cost>monthlyLimit)throw new RequestError('Model budget limit reached; no API call made',429);
+     if(daily+cost>dailyLimit||monthly+cost>monthlyLimit)return recordBudgetDenial(tx,day,month,dailyLimit,monthlyLimit,daily+cost>dailyLimit,monthly+cost>monthlyLimit);
      // Reserve before sending. Only validated provider usage may settle a charge.
      // Unknown calls stay reserved. Confirmed invalid output needs a fresh budgeted attempt.
      await tx.put('budget/day/'+day,daily+cost);await tx.put('budget/month/'+month,monthly+cost);
@@ -453,8 +465,9 @@ export class Newsroom {
      }
      const used=await tx.get<number>('illustration-month/'+month)??0;
      const daily=await tx.get<number>('budget/day/'+day)??0,monthly=await tx.get<number>('budget/month/'+month)??0;
-     const dailyLimit=Math.min(1_000_000,Number(this.env.MODEL_DAILY_LIMIT_MICRO_USD)),monthlyLimit=Math.min(5_000_000,Number(this.env.MODEL_MONTHLY_LIMIT_MICRO_USD));
-     if(![dailyLimit,monthlyLimit].every(x=>Number.isSafeInteger(x)&&x>0)||(!retry&&await tx.get('illustration-day/'+day))||used>=ILLUSTRATION_LIMIT_PER_UTC_MONTH||daily+cost>dailyLimit||monthly+cost>monthlyLimit)throw new RequestError('Illustration budget limit reached; no API call made',429);
+     const dailyLimit=Math.min(maxDailyModelMicroUsd,Number(this.env.MODEL_DAILY_LIMIT_MICRO_USD)),monthlyLimit=Math.min(5_000_000,Number(this.env.MODEL_MONTHLY_LIMIT_MICRO_USD));
+     if(![dailyLimit,monthlyLimit].every(x=>Number.isSafeInteger(x)&&x>0)||(!retry&&await tx.get('illustration-day/'+day))||used>=ILLUSTRATION_LIMIT_PER_UTC_MONTH)throw new RequestError('Illustration budget limit reached; no API call made',429);
+     if(daily+cost>dailyLimit||monthly+cost>monthlyLimit)return recordBudgetDenial(tx,day,month,dailyLimit,monthlyLimit,daily+cost>dailyLimit,monthly+cost>monthlyLimit);
      await tx.put('budget/day/'+day,daily+cost);await tx.put('budget/month/'+month,monthly+cost);
      await tx.put('illustration-day/'+day,true);await tx.put('illustration-month/'+month,used+1);
      await tx.put('model/'+key,retry&&prior?{...prior,attempt:2,cost:prior.cost+cost}:{state:'reserved',cost,day,month,createdAt:now,evidence,attempt:1,...(typeof args._runToken==='string'?{runToken:args._runToken}:{})});
@@ -598,6 +611,8 @@ export class Newsroom {
     }
     throw new RequestError('Unknown operation',404);
    });
+   if((path==='/model-reserve'||path==='/illustration-reserve')&&(result as {budgetDenied?:true}).budgetDenied===true)
+    throw new RequestError((path==='/model-reserve'?'Model':'Illustration')+' budget limit reached; no API call made',429);
    // External requests run after the transaction: storage retries must never
    // replay network calls, and slow sources must not hold a storage transaction.
    if(path==='/collect-items'){

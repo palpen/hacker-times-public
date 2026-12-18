@@ -1,5 +1,5 @@
 import {alertMessage,initialState,INTERVAL_MS,probe,transition,type MonitorState} from '../lib/monitor/core';
-import {publisherNotice} from '../lib/monitor/publisher';
+import {budgetNotice,publisherNotice} from '../lib/monitor/publisher';
 import type {PublisherRecoveryStatus} from '../lib/publisher-recovery';
 interface MonitorEnv {MONITOR:DurableObjectNamespace;EMAIL:SendEmail;ALERT_TO:string;ALERT_FROM:string;PUBLISHER_RECOVERY?:{read():Promise<PublisherRecoveryStatus>};}
 export class SiteMonitor {
@@ -21,6 +21,7 @@ export class SiteMonitor {
   const [checks,publisher]=await Promise.all([probe(),Promise.resolve().then(()=>this.env.PUBLISHER_RECOVERY?.read()).catch(()=>null)]);
   const {state,notification}=transition(previous,checks,slot,Date.now());
   state.publisherRecoveryConnected=!!publisher;
+  const budget=budgetNotice(publisher?.budgetLimitHits,previous.publisherMail);
   const notice=publisherNotice(publisher??null,checks,previous.publisherMail);
   // For a recorded replacement, wait for matching public versions before
   // confirming recovery. The two public probes may straddle publication.
@@ -45,7 +46,19 @@ export class SiteMonitor {
     throw Error('Monitor email failed; inspect configuration and delivery status');
    }
   }
-  console.info(JSON.stringify({event:'hacker_times.monitor',outcome:checks.every(c=>c.ok)?'healthy':'unhealthy',notification:notice?.kind??publicNotice??null,failures:state.failures,publisherRecoveryConnected:state.publisherRecoveryConnected}));
+  if(budget){
+   try{
+    if(!this.env.ALERT_TO||!this.env.ALERT_FROM)throw Error('Email configuration missing');
+    await this.env.EMAIL.send({from:this.env.ALERT_FROM,to:this.env.ALERT_TO,...budget.message});
+    state.publisherMail={...state.publisherMail,...budget.sent};
+    await this.ctx.storage.put('state',state);
+   }catch{
+    state.emailFailed=true;await this.ctx.storage.put('state',state);
+    console.error(JSON.stringify({event:'hacker_times.monitor',outcome:'email_failed',notification:'model_budget'}));
+    throw Error('Monitor email failed; inspect configuration and delivery status');
+   }
+  }
+  console.info(JSON.stringify({event:'hacker_times.monitor',outcome:checks.every(c=>c.ok)?'healthy':'unhealthy',notification:notice?.kind??publicNotice??null,budgetNotification:!!budget,failures:state.failures,publisherRecoveryConnected:state.publisherRecoveryConnected}));
   return Response.json({checked:true});
  }
 }

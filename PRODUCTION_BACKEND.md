@@ -158,7 +158,7 @@ initial migration. It has no cron triggers and no configured credentials.
   before approving or enabling live calls.
 - `MODEL_DAILY_LIMIT_MICRO_USD`, `MODEL_MONTHLY_LIMIT_MICRO_USD`: explicitly approved
   positive integer spending limits in micro-US dollars (1 USD = 1,000,000). No
-  default allowance. The approved configuration pins USD 1/day (`1000000`) and
+  default allowance. The approved configuration pins USD 1.50/day (`1500000`) and
   USD 5/month (`5000000`). Configuring these caps does not enable API calls.
   The per-call reservation charges 65,536 input tokens plus the
   configured output ceiling, conservatively. Confirmed valid usage settles that
@@ -166,6 +166,10 @@ initial migration. It has no cron triggers and no configured credentials.
   and cannot be automatically repeated.
   Verify current provider prices and billing terms before enabling. These internal
   reservations are not a substitute for provider billing alerts/limits.
+  The private five-minute monitor alerts the existing verified operator once per
+  affected UTC day and once per affected UTC month when either shared cap rejects
+  a reservation. A rejected request never reaches the model. The notice does not
+  change the limits or override publication and safety rules.
 
 ## Removed public administration; retained internal workflow
 
@@ -217,7 +221,7 @@ Cloudflare 1010 access denial.
 ## Remaining launch decisions / integration
 
 - GPT-6 Luna is selected, with a mocked/tested Responses API adapter. The approved
-  USD 1/day and USD 5/month caps are configured. Reverify current input/output prices
+  USD 1.50/day and USD 5/month caps are configured. Reverify current input/output prices
   and runtime credentials before separately enabling API calls. No real model API
   calls or paid usage occurred in local verification.
 - The operator must read actual source evidence and write faithful one-sentence

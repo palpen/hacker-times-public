@@ -1,9 +1,23 @@
-import type {PublisherRecoveryStatus} from '../publisher-recovery';
+import type {BudgetLimitHits,PublisherRecoveryStatus} from '../publisher-recovery';
 import type {Check} from './core';
 
 const recoveryWorkflow='https://github.com/palpen/hacker-times-public/actions/workflows/recover-expired-edition.yml';
 const website='https://hackertimes.ca/';
-export type PublisherMailState={expired?:string;safety?:string;replacement?:string};
+export type PublisherMailState={expired?:string;safety?:string;replacement?:string;dailyBudget?:string;monthlyBudget?:string};
+
+export function budgetNotice(hits:BudgetLimitHits|undefined,sent:PublisherMailState={}){
+ const daily=hits?.daily&&hits.daily.period!==sent.dailyBudget?hits.daily:null;
+ const monthly=hits?.monthly&&hits.monthly.period!==sent.monthlyBudget?hits.monthly:null;
+ if(!daily&&!monthly)return null;
+ const usd=(micro:number)=>'US$'+(micro/1_000_000).toFixed(2);
+ const limits=[daily&&'daily ('+usd(daily.limitMicroUsd)+', '+daily.period+' UTC)',monthly&&'monthly ('+usd(monthly.limitMicroUsd)+', '+monthly.period+' UTC)'].filter(Boolean).join(' and ');
+ const label=daily&&monthly?'Daily and monthly':daily?'Daily':'Monthly';
+ return {
+  sent:{...(daily?{dailyBudget:daily.period}:{}),...(monthly?{monthlyBudget:monthly.period}:{})},
+  message:{subject:'[Hacker Times] '+label+' AI budget limit hit',
+   text:'Hacker Times blocked an AI request before sending it because there was not enough room under its '+limits+' spending limit. No charge was made for that request. The limits were not raised automatically.\n\n'+website},
+ };
+}
 
 export function publisherNotice(status:PublisherRecoveryStatus|null,checks:Check[],sent:PublisherMailState={}){
  if(!status)return null;

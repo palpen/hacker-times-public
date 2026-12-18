@@ -1405,3 +1405,27 @@ test('production reader serves published stories and keeps private feedback out 
    assert.deepEqual(await s.call('root'),before);
  } finally { await mf.dispose(); }
 });
+
+test('private budget observer distinguishes daily, monthly and dual denials without charging rejected attempts',async()=>{
+ const now=new Date().toISOString(),day=now.slice(0,10),month=now.slice(0,7);
+ const limits={dailyLimit:1_500_000,monthlyLimit:5_000_000};
+ const cases=[
+  [1_499_999,1_500_000,{daily:{period:day,limitMicroUsd:1_500_000}}],
+  [1_000_000,4_999_999,{monthly:{period:month,limitMicroUsd:5_000_000}}],
+  [1_499_999,4_999_999,{daily:{period:day,limitMicroUsd:1_500_000},monthly:{period:month,limitMicroUsd:5_000_000}}],
+ ];
+ for(const [daily,monthly,expected] of cases){
+  const s=await setup();
+  await s.storage.put('budget/day/'+day,daily);await s.storage.put('budget/month/'+month,monthly);
+  await assert.rejects(s.call('model-reserve',{...limits,dailyLimit:1_500_001,cost:2,key:'a'.repeat(64)}),/exceeds approved/);
+  assert.equal((await s.call('publisher-recovery-status')).budgetLimitHits,undefined);
+  for(const k of ['b','c'])await assert.rejects(s.call('model-reserve',{...limits,cost:2,key:k.repeat(64)}),/limit reached; no API call made/);
+  assert.deepEqual((await s.call('publisher-recovery-status')).budgetLimitHits,expected);
+  assert.deepEqual((await s.call('status')).modelBudget,{dailyReservedMicroUsd:daily,monthlyReservedMicroUsd:monthly});
+  assert.equal(await s.storage.get('model/'+'b'.repeat(64)),undefined);
+ }
+ const s=await setup();
+ await s.storage.put('budget/day/'+day,1_120_000);await s.storage.put('budget/month/'+month,1_120_000);
+ assert.equal((await s.call('model-reserve',{...limits,cost:5_000,key:'d'.repeat(64)})).created,true);
+ assert.equal((await s.call('publisher-recovery-status')).budgetLimitHits,undefined);
+});

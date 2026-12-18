@@ -21,7 +21,7 @@ in place for older discussion links. See [Developing News](DEVELOPING_NEWS.md).
 The account, Worker, `Newsroom` binding, `production-v1` singleton and migration
 history are unchanged. Complete-selection validation,
 durable holds, lead history, model reservations and atomic publication remain in
-force. API spending remains capped internally at USD 1/day and USD 5/month;
+force. API spending remains capped internally at USD 1.50/day and USD 5/month;
 Cloudflare charges are separate. The existing remote `OPENAI_API_KEY` is preserved.
 
 ## Production releases

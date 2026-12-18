@@ -12,7 +12,7 @@ const rejects = fn => assert.throws(() => validateStagingConfig(mutate(fn)), /re
 
 test('staging configuration pins the approved account, Worker, storage and spending bounds', () => {
   assert.doesNotThrow(() => validateStagingConfig(config));
-  assert.equal(config.vars.MODEL_DAILY_LIMIT_MICRO_USD, '1000000');
+  assert.equal(config.vars.MODEL_DAILY_LIMIT_MICRO_USD, '1500000');
   assert.equal(config.vars.MODEL_MONTHLY_LIMIT_MICRO_USD, '5000000');
   assert.equal(config.vars.MODEL_INPUT_USD_PER_MILLION, '0.125');
   assert.equal(config.vars.MODEL_OUTPUT_USD_PER_MILLION, '0.50');
