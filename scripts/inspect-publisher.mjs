@@ -28,8 +28,13 @@ const deadline=setTimeout(()=>{console.error('Private preview timed out. Check t
 let worker;
 try{
   worker=await unstable_dev(fileURLToPath(new URL('./publisher-diagnostic-worker.mjs',import.meta.url)),{config,local:false,ip:'127.0.0.1',port:0,logLevel:'error',experimental:{disableExperimentalWarning:true,showInteractiveDevSession:false,watch:false}});
-  const response=refresh?await worker.fetch('/refresh',{method:'POST'}):recovery||recoverCurrent?await worker.fetch('/recover-expired',{method:'POST'}):await worker.fetch('/status');
+  const response=refresh?await worker.fetch('/refresh',{method:'POST',headers:{'Content-Type':'text/plain'},body:'refresh'}):recovery||recoverCurrent?await worker.fetch('/recover-expired',{method:'POST'}):await worker.fetch('/status');
   if(response.status===409&&recoverCurrent)throw new Error('Publisher state changed or recovery is blocked. Reopen the workflow or run private inspection for details.');
+  if(refresh&&!response.ok){
+    const stage=response.headers.get('X-Hacker-Times-Operator')==='refresh'?'newsroom':'preview transport';
+    const cause=stage==='newsroom'?(await response.json().catch(()=>null))?.reason:null;
+    throw new Error('Manual refresh rejected by '+stage+' (HTTP '+response.status+')'+(cause?': '+cause:''));
+  }
   if(!response.ok)throw new Error('Private publisher operation failed ('+response.status+'). Run a local inspection for details.');
   if(refresh){
     const {outcome}=await response.json();

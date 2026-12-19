@@ -7,7 +7,7 @@ const worker = {
     const recover=request.method==='POST'&&url.pathname==='/recover-expired'&&!url.search&&request.body===null&&
       (env.EXPIRED_BATCH_RECOVERY||env.CURRENT_BATCH_RECOVERY);
     const refresh=request.method==='POST'&&url.pathname==='/refresh'&&!url.search&&
-      /^\d{1,20}\/\d{1,8}$/.test(env.MANUAL_REFRESH_RUN??'')&&await request.text()==='';
+      /^\d{1,20}\/\d{1,8}$/.test(env.MANUAL_REFRESH_RUN??'')&&await request.text()==='refresh';
     const inspect=request.method==='GET'&&url.pathname==='/status';
     if(!recover&&!inspect&&!refresh)return new Response('Not found',{status:404});
     const stub=env.NEWSROOM.get(env.NEWSROOM.idFromName('production-v1'));
@@ -17,7 +17,15 @@ const worker = {
       if(!response.ok)throw new Error('Private '+path+' read failed: '+response.status);
       return response.json();
     };
-    if(refresh)return send('manual-refresh',{githubRun:env.MANUAL_REFRESH_RUN});
+    if(refresh){
+      const response=await send('manual-refresh',{githubRun:env.MANUAL_REFRESH_RUN});
+      const payload=await response.json().catch(()=>null);
+      const reason=typeof payload?.error==='string'&&[
+        'GitHub dispatch identity required','Automatic publishing is disabled',
+        'Use the guarded expired-edition recovery','Explicit safety stop: no retry, reconstruction, fallback or alternate publisher',
+      ].includes(payload.error)?payload.error:null;
+      return Response.json(response.ok?{outcome:payload?.outcome}:{stage:'newsroom',reason},{status:response.status,headers:{'X-Hacker-Times-Operator':'refresh'}});
+    }
     if(recover){
       if(env.EXPIRED_BATCH_RECOVERY)return send('recover-expired-batch',JSON.parse(env.EXPIRED_BATCH_RECOVERY));
       const {candidate,safetyHoldAt}=await read('publisher-recovery-status');
