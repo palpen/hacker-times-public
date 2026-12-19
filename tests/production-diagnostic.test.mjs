@@ -82,12 +82,10 @@ test('phone workflow has no inputs and is manual, main-only and production-gated
 
 test('manual refresh preview requires a fixed, dispatch-bound operation',async()=>{
  const calls=[];
- const env={NEWSROOM:{idFromName:x=>x,get:()=>({fetch:async (input,init)=>{
-  const req=new Request(input,init);
-  assert.equal(req.headers.get('content-length'),String(JSON.stringify({githubRun:'349/1'}).length));
-  calls.push([new URL(req.url).pathname,await req.json()]);
-  return Response.json({outcome:'queued'});
- }})}};
+ const env={PUBLISHER_OPERATOR:{refresh:async run=>{
+  calls.push(run);
+  return {outcome:'queued'};
+ }}};
  const url='https://private.example/refresh';
  const req=(suffix='',options={})=>new Request(url+suffix,{method:'POST',body:'refresh',...options});
  assert.equal((await worker.fetch(req(),env)).status,404);
@@ -96,7 +94,7 @@ test('manual refresh preview requires a fixed, dispatch-bound operation',async()
   assert.equal((await worker.fetch(request,env)).status,404);
  assert.equal(calls.length,0);
  assert.deepEqual(await (await worker.fetch(req(),env)).json(),{outcome:'queued'});
- assert.deepEqual(calls,[['/manual-refresh',{githubRun:'349/1'}]]);
+ assert.deepEqual(calls,['349/1']);
  const workflow=yaml.load(readFileSync('.github/workflows/refresh-edition.yml','utf8'));
  assert.deepEqual(workflow.on,{workflow_dispatch:null});
  assert.equal(workflow.jobs.refresh.environment,'production');

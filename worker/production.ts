@@ -20,6 +20,12 @@ export class PublisherRecoveryObserver extends WorkerEntrypoint<ProductionEnv> {
   return await call(this.env,'publisher-recovery-status') as PublisherRecoveryStatus;
  }
 }
+// Named internal binding only. The public HTTP worker does not forward this action.
+export class PublisherOperator extends WorkerEntrypoint<ProductionEnv> {
+ async refresh(githubRun:string):Promise<{outcome:string}>{
+  return await call(this.env,'manual-refresh',{githubRun}) as {outcome:string};
+ }
+}
 const comments=createCommentsService({readDevelopingStory:async(request,bindings,threadId)=>{
  try{const query=new URLSearchParams({threadId,storyId:new URL(request.url).searchParams.get('storyId')!});const response=await developingRequest(bindings as unknown as ProductionEnv,'/comments-context?'+query);return response.ok?await response.json() as {stories:{id:number}[]}:null;}catch{return null;}
 },readEdition:async(_req,bindings,date,version)=>{

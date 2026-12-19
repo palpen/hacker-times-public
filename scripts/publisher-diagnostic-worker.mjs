@@ -10,6 +10,18 @@ const worker = {
       /^\d{1,20}\/\d{1,8}$/.test(env.MANUAL_REFRESH_RUN??'')&&await request.text()==='refresh';
     const inspect=request.method==='GET'&&url.pathname==='/status';
     if(!recover&&!inspect&&!refresh)return new Response('Not found',{status:404});
+    if(refresh){
+      try{
+        const {outcome}=await env.PUBLISHER_OPERATOR.refresh(env.MANUAL_REFRESH_RUN);
+        return Response.json({outcome},{headers:{'X-Hacker-Times-Operator':'refresh'}});
+      }catch(error){
+        const message=error instanceof Error?error.message:'';
+        const known=['GitHub dispatch identity required','Automatic publishing is disabled',
+          'Use the guarded expired-edition recovery','Explicit safety stop: no retry, reconstruction, fallback or alternate publisher'];
+        const reason=known.find(label=>message.includes(label))??'Private service did not confirm a refresh';
+        return Response.json({stage:'publisher service',reason},{status:known.includes(reason)?409:503,headers:{'X-Hacker-Times-Operator':'refresh'}});
+      }
+    }
     const stub=env.NEWSROOM.get(env.NEWSROOM.idFromName('production-v1'));
     const send=(path,args)=>stub.fetch(new Request('https://newsroom.internal/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)}));
     const read=async(path,args={})=>{
@@ -17,20 +29,6 @@ const worker = {
       if(!response.ok)throw new Error('Private '+path+' read failed: '+response.status);
       return response.json();
     };
-    if(refresh){
-      const body=JSON.stringify({githubRun:env.MANUAL_REFRESH_RUN});
-      const response=await stub.fetch('https://newsroom.internal/manual-refresh',{
-        method:'POST',headers:{'Content-Type':'application/json','Content-Length':String(body.length)},body
-      });
-      const raw=await response.text();
-      let payload=null;
-      try{payload=JSON.parse(raw);}catch{/* Platform responses can be plain text. */}
-      const reason=typeof payload?.error==='string'&&[
-        'GitHub dispatch identity required','Automatic publishing is disabled','Invalid JSON','Expected a JSON object',
-        'Use the guarded expired-edition recovery','Explicit safety stop: no retry, reconstruction, fallback or alternate publisher',
-      ].includes(payload.error)?payload.error:null;
-      return Response.json(response.ok?{outcome:payload?.outcome}:{stage:'newsroom',reason:reason??(payload?'Unclassified publisher error':'Non-JSON response from the Durable Object binding'),format:response.headers.get('Content-Type')?.split(';')[0]??null},{status:response.status,headers:{'X-Hacker-Times-Operator':'refresh'}});
-    }
     if(recover){
       if(env.EXPIRED_BATCH_RECOVERY)return send('recover-expired-batch',JSON.parse(env.EXPIRED_BATCH_RECOVERY));
       const {candidate,safetyHoldAt}=await read('publisher-recovery-status');

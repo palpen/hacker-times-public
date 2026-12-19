@@ -23,7 +23,7 @@ if((recovery||recoverCurrent||refresh)&&!/^\d{1,20}\/\d{1,8}$/.test(githubRun))t
 const vars=recovery?{EXPIRED_BATCH_RECOVERY:JSON.stringify(recovery)}:recoverCurrent?{CURRENT_BATCH_RECOVERY:githubRun}:refresh?{MANUAL_REFRESH_RUN:githubRun}:{};
 const directory=mkdtempSync(join(tmpdir(),'hacker-times-inspect-'));
 const config=join(directory,'wrangler.json');
-writeFileSync(config,JSON.stringify({name:'hacker-times-production',account_id:'dc81a3cb74492ea63c9f3e14f13711a2',compatibility_date:'2026-05-15',workers_dev:false,vars,durable_objects:{bindings:[{name:'NEWSROOM',class_name:'Newsroom',script_name:'hacker-times-production'},{name:'DEVELOPING_NEWS',class_name:'DevelopingNews',script_name:'hacker-times-production'}]}}));
+writeFileSync(config,JSON.stringify({name:'hacker-times-production',account_id:'dc81a3cb74492ea63c9f3e14f13711a2',compatibility_date:'2026-05-15',workers_dev:false,vars,...(refresh?{services:[{binding:'PUBLISHER_OPERATOR',service:'hacker-times-production',entrypoint:'PublisherOperator'}]}:{}),durable_objects:{bindings:[{name:'NEWSROOM',class_name:'Newsroom',script_name:'hacker-times-production'},{name:'DEVELOPING_NEWS',class_name:'DevelopingNews',script_name:'hacker-times-production'}]}}));
 const deadline=setTimeout(()=>{console.error('Private preview timed out. Check the private status before retrying.');process.exit(1);},90_000);
 let worker;
 try{
