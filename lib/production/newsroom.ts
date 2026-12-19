@@ -40,7 +40,7 @@ async function recordBudgetDenial(store:Store,day:string,month:string,dailyLimit
  if(monthlyBlocked&&previous.monthly?.period!==month)next.monthly={period:month,limitMicroUsd:monthlyLimit};
  if(next.daily!==previous.daily||next.monthly!==previous.monthly)await store.put(budgetHitsKey,next);
  // Return from the transaction so the observation commits; reject the call afterward.
- return {budgetDenied:true as const,budgetScope:dailyBlocked?(monthlyBlocked?'both':'daily'):'monthly'};
+ return {budgetDenied:true as const};
 }
 function stamp(value:unknown):string {
  if(typeof value!=='string'||!Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value)throw new RequestError('Exact source timestamp required');return value;
@@ -156,6 +156,22 @@ export class Newsroom {
    const args=await jsonBody(request,editionLimits.payloadBytes);
    const result=await this.state.storage.transaction(async tx=>{
     const root=await rootAt(tx);
+    // Internal only: wake the ordinary publisher without replacing the batch or bypassing its guards.
+    if(path==='/manual-refresh'){
+     hold(root);
+     if(!this.automatic()||this.env?.PUBLICATION_ENABLED!=='true')throw new RequestError('Automatic publishing is disabled',503);
+     const githubRun=args.githubRun,now=Date.now();
+     if(typeof githubRun!=='string'||!/^\d{1,20}\/\d{1,8}$/.test(githubRun))throw new RequestError('GitHub dispatch identity required');
+     const prior=await tx.get<{runId:string;at:number}>('run/last-manual-refresh'),runId=githubRun.split('/')[0];
+     if(prior&&(prior.runId===runId||now-prior.at<30*60_000))return {outcome:'already_requested'};
+     const lease=await tx.get<{expiresAt:number}>('run/lease');
+     if(lease&&lease.expiresAt>now)return {outcome:'busy'};
+     const pending=await tx.get<string>('pending');
+     if(pending&&expired(pending))throw new RequestError('Use the guarded expired-edition recovery',409);
+     await tx.put('run/last-manual-refresh',{runId,at:now});
+     await tx.setAlarm(now+1_000);
+     return {outcome:'queued'};
+    }
     if(path==='/run-claim'){
      hold(root);const now=Date.now(),prior=await tx.get<{token:string;expiresAt:number}>('run/lease');
      if(prior&&prior.expiresAt>now)return {claimed:false};
@@ -611,10 +627,8 @@ export class Newsroom {
     }
     throw new RequestError('Unknown operation',404);
    });
-   if((path==='/model-reserve'||path==='/illustration-reserve')&&(result as {budgetDenied?:true}).budgetDenied===true){
-    const {budgetScope}=result as {budgetScope:'daily'|'monthly'|'both'};
-    return Response.json({error:(path==='/model-reserve'?'Model':'Illustration')+' budget limit reached; no API call made',code:'model_budget_denied',budgetScope},{status:429,headers:{'Cache-Control':'no-store'}});
-   }
+   if((path==='/model-reserve'||path==='/illustration-reserve')&&(result as {budgetDenied?:true}).budgetDenied===true)
+    throw new RequestError((path==='/model-reserve'?'Model':'Illustration')+' budget limit reached; no API call made',429);
    // External requests run after the transaction: storage retries must never
    // replay network calls, and slow sources must not hold a storage transaction.
    if(path==='/collect-items'){

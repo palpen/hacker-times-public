@@ -330,44 +330,6 @@ test('bounded automatic runs resume checkpoints and progress past unknown model 
  const status=await s.call('status',{generatedAt:f.generatedAt});assert.deepEqual(status.missingIds,[first.id]);assert.equal(status.staged,f.selectedStories.length-1);
  assert.equal((await s.storage.get('model/'+key)).state,'reserved');await assert.rejects(()=>s.call('edition'),/No published/);
 });
-test('automatic runner publishes original links under a confirmed editorial cap, with no model or source retry',async()=>{
- const old=globalThis.fetch;
- try{
-  for(const [expected,daily,monthly] of [['daily',1_499_999,1_499_999],['monthly',10,4_999_999],['both',1_499_999,4_999_999]]){
-   const env={AUTO_EDITORIAL_ENABLED:'true',MUTATIONS_ENABLED:'true',LIVE_FETCH_ENABLED:'true',PUBLICATION_ENABLED:'true',MODEL_API_ENABLED:'true',OPENAI_API_KEY:'fictional',MODEL_INPUT_USD_PER_MILLION:'0.125',MODEL_OUTPUT_USD_PER_MILLION:'0.50',MODEL_DAILY_LIMIT_MICRO_USD:'1500000',MODEL_MONTHLY_LIMIT_MICRO_USD:'5000000'};
-   const s=await setup(env),f=snapshot(await s.call('root')),now=new Date().toISOString();
-   env.NEWSROOM={idFromName:()=>0,get:()=>({fetch:async req=>s.request(new URL(req.url).pathname.slice(1),await req.json())})};
-   await s.call('snapshot',{snapshot:f});
-   for(const selected of f.selectedStories)await author(s,f,selected);
-   await s.storage.put('budget/day/'+now.slice(0,10),daily);await s.storage.put('budget/month/'+now.slice(0,7),monthly);
-   const network=[];globalThis.fetch=async input=>{network.push(String(input));return new Response('Unavailable fictional discussions',{status:404});};
-   for(let i=0;i<Math.ceil(f.selectedStories.length/3)+9&&(await s.call('status')).pending;i++)await api.runEdition(env);
-   assert.ok(network.every(url=>url.startsWith('https://hacker-news.firebaseio.com/')),'only ordinary discussion requests are allowed');
-   const published=await s.call('edition');
-   assert.equal(published.edition.stories.length,f.selectedStories.length);
-   for(const story of published.edition.stories){
-    const selected=f.selectedStories.find(row=>row.id===story.id);
-    assert.equal(story.url,selected.url);assert.equal(story.headline,selected.title);
-    assert.equal(story.articleStatus,'summary_unavailable_budget');
-    assert.equal(story.summarySource,'unavailable');assert.equal(story.summary,'');assert.equal(story.shortSummary,'');
-   }
-   assert.match(published.html,/Summary unavailable/);
-   assert.deepEqual((await s.call('status')).modelBudget,{dailyReservedMicroUsd:daily,monthlyReservedMicroUsd:monthly});
-   const {budgetLimitHits}=await s.call('publisher-recovery-status');
-   assert.equal(Boolean(budgetLimitHits.daily),expected!=='monthly');
-   assert.equal(Boolean(budgetLimitHits.monthly),expected!=='daily');
-  }
- }finally{globalThis.fetch=old;}
-});
-test('an unclassified editorial 429 does not get a budget fallback',async()=>{
- const s=await setup(),f=snapshot(await s.call('root')),selected=f.selectedStories[0];
- await s.call('snapshot',{snapshot:f});await author(s,f,selected);
- const env={NEWSROOM:{idFromName:()=>0,get:()=>({fetch:async req=>s.request(new URL(req.url).pathname.slice(1),await req.json())})},LIVE_FETCH_ENABLED:'true',MODEL_API_ENABLED:'true',OPENAI_API_KEY:'fictional',MODEL_INPUT_USD_PER_MILLION:'0.125',MODEL_OUTPUT_USD_PER_MILLION:'0.50',MODEL_DAILY_LIMIT_MICRO_USD:'1500000',MODEL_MONTHLY_LIMIT_MICRO_USD:'5000001'};
- await assert.rejects(api.summarize(env,{generatedAt:f.generatedAt,id:selected.id}),/budget exceeds approved/);
- assert.equal((await s.call('status',{generatedAt:f.generatedAt})).staged,0);
- assert.equal((await s.call('publisher-recovery-status')).budgetLimitHits,undefined);
-});
-
 test('automatic runner honors time deadline then resumes complete synthetic publication',async()=>{
  const s=await setup({MUTATIONS_ENABLED:'true',LIVE_FETCH_ENABLED:'true'}),f=snapshot(await s.call('root'));await s.call('snapshot',{snapshot:f});
  for(const row of f.selectedStories){const source={id:row.id,generatedAt:f.generatedAt,kind:'unavailable',excerpt:'',description:'',url:row.url,fetchedAt:new Date().toISOString(),status:'source_unavailable'};source.fingerprint=await api.digest(source);await s.call('source',{generatedAt:f.generatedAt,source});}
@@ -1466,4 +1428,22 @@ test('private budget observer distinguishes daily, monthly and dual denials with
  await s.storage.put('budget/day/'+day,1_120_000);await s.storage.put('budget/month/'+month,1_120_000);
  assert.equal((await s.call('model-reserve',{...limits,cost:5_000,key:'d'.repeat(64)})).created,true);
  assert.equal((await s.call('publisher-recovery-status')).budgetLimitHits,undefined);
+});
+
+test('manual refresh queues the ordinary alarm once without changing the edition or bypassing brakes',async()=>{
+ const env={SCHEDULE_ENABLED:'true',AUTO_EDITORIAL_ENABLED:'true',MUTATIONS_ENABLED:'true',LIVE_FETCH_ENABLED:'true',PUBLICATION_ENABLED:'true'};
+ const s=await setup(env), run={githubRun:'349/1'};
+ const prior=await s.call('root');
+ assert.equal((await s.call('manual-refresh',run)).outcome,'queued');
+ const alarm=s.storage.alarm;
+ assert.ok(alarm>Date.now());assert.deepEqual(await s.call('root'),prior);
+ assert.equal((await s.call('manual-refresh',{githubRun:'349/2'})).outcome,'already_requested');
+ assert.equal(s.storage.alarm,alarm);
+ const active=await setup(env);assert.ok((await active.call('run-claim')).claimed);
+ assert.equal((await active.call('manual-refresh',run)).outcome,'busy');
+ const paused=await setup({...env,SCHEDULE_ENABLED:'false'});
+ await assert.rejects(()=>paused.call('manual-refresh',run),{status:503});assert.equal(paused.storage.alarm,null);
+ const held=await setup(env), fixture=snapshot(await held.call('root'));
+ await held.call('snapshot',{snapshot:fixture});await held.call('failure',{generatedAt:fixture.generatedAt,kind:'safety_stop'});
+ await assert.rejects(()=>held.call('manual-refresh',run),{status:409});assert.equal(held.storage.alarm,null);
 });

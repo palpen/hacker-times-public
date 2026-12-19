@@ -79,3 +79,24 @@ test('phone workflow has no inputs and is manual, main-only and production-gated
  assert.equal(job.steps.at(-1).run,'node scripts/inspect-publisher.mjs --recover-current');
  assert.equal(job.steps.filter(step=>step.env?.CLOUDFLARE_API_TOKEN).length,1);
 });
+
+test('manual refresh preview requires a fixed, empty, dispatch-bound operation',async()=>{
+ const calls=[];
+ const env={NEWSROOM:{idFromName:x=>x,get:()=>({fetch:async req=>{
+  calls.push([new URL(req.url).pathname,await req.json()]);
+  return Response.json({outcome:'queued'});
+ }})}};
+ const url='https://private.example/refresh';
+ const req=(suffix='',options={})=>new Request(url+suffix,{method:'POST',...options});
+ assert.equal((await worker.fetch(req(),env)).status,404);
+ env.MANUAL_REFRESH_RUN='349/1';
+ for(const request of [new Request(url),req('?force=1'),req('',{body:'{}'})])
+  assert.equal((await worker.fetch(request,env)).status,404);
+ assert.equal(calls.length,0);
+ assert.deepEqual(await (await worker.fetch(req('',{body:''}),env)).json(),{outcome:'queued'});
+ assert.deepEqual(calls,[['/manual-refresh',{githubRun:'349/1'}]]);
+ const workflow=yaml.load(readFileSync('.github/workflows/refresh-edition.yml','utf8'));
+ assert.deepEqual(workflow.on,{workflow_dispatch:null});
+ assert.equal(workflow.jobs.refresh.environment,'production');
+ assert.match(workflow.jobs.refresh.if,/refs\/heads\/main/);
+});

@@ -6,8 +6,10 @@ const worker = {
     const url=new URL(request.url);
     const recover=request.method==='POST'&&url.pathname==='/recover-expired'&&!url.search&&request.body===null&&
       (env.EXPIRED_BATCH_RECOVERY||env.CURRENT_BATCH_RECOVERY);
+    const refresh=request.method==='POST'&&url.pathname==='/refresh'&&!url.search&&
+      /^\d{1,20}\/\d{1,8}$/.test(env.MANUAL_REFRESH_RUN??'')&&await request.text()==='';
     const inspect=request.method==='GET'&&url.pathname==='/status';
-    if(!recover&&!inspect)return new Response('Not found',{status:404});
+    if(!recover&&!inspect&&!refresh)return new Response('Not found',{status:404});
     const stub=env.NEWSROOM.get(env.NEWSROOM.idFromName('production-v1'));
     const send=(path,args)=>stub.fetch(new Request('https://newsroom.internal/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)}));
     const read=async(path,args={})=>{
@@ -15,6 +17,7 @@ const worker = {
       if(!response.ok)throw new Error('Private '+path+' read failed: '+response.status);
       return response.json();
     };
+    if(refresh)return send('manual-refresh',{githubRun:env.MANUAL_REFRESH_RUN});
     if(recover){
       if(env.EXPIRED_BATCH_RECOVERY)return send('recover-expired-batch',JSON.parse(env.EXPIRED_BATCH_RECOVERY));
       const {candidate,safetyHoldAt}=await read('publisher-recovery-status');
