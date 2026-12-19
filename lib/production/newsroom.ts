@@ -40,7 +40,7 @@ async function recordBudgetDenial(store:Store,day:string,month:string,dailyLimit
  if(monthlyBlocked&&previous.monthly?.period!==month)next.monthly={period:month,limitMicroUsd:monthlyLimit};
  if(next.daily!==previous.daily||next.monthly!==previous.monthly)await store.put(budgetHitsKey,next);
  // Return from the transaction so the observation commits; reject the call afterward.
- return {budgetDenied:true as const};
+ return {budgetDenied:true as const,budgetScope:dailyBlocked?(monthlyBlocked?'both':'daily'):'monthly'};
 }
 function stamp(value:unknown):string {
  if(typeof value!=='string'||!Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value)throw new RequestError('Exact source timestamp required');return value;
@@ -611,8 +611,10 @@ export class Newsroom {
     }
     throw new RequestError('Unknown operation',404);
    });
-   if((path==='/model-reserve'||path==='/illustration-reserve')&&(result as {budgetDenied?:true}).budgetDenied===true)
-    throw new RequestError((path==='/model-reserve'?'Model':'Illustration')+' budget limit reached; no API call made',429);
+   if((path==='/model-reserve'||path==='/illustration-reserve')&&(result as {budgetDenied?:true}).budgetDenied===true){
+    const {budgetScope}=result as {budgetScope:'daily'|'monthly'|'both'};
+    return Response.json({error:(path==='/model-reserve'?'Model':'Illustration')+' budget limit reached; no API call made',code:'model_budget_denied',budgetScope},{status:429,headers:{'Cache-Control':'no-store'}});
+   }
    // External requests run after the transaction: storage retries must never
    // replay network calls, and slow sources must not hold a storage transaction.
    if(path==='/collect-items'){

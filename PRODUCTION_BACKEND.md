@@ -541,6 +541,15 @@ later uncertain request. Timeout, transport, payload, usage and safety failures
 are not eligible. Exhausted retries stay blocked; no fabricated or relabeled
 source-unavailable copy is published and no budget limit is increased.
 
+### Publishing at the editorial spending cap
+
+A confirmed daily or monthly ledger denial, before a model request is issued,
+keeps the original headline and link and explicitly marks the summary unavailable.
+This does not spend funds, retry the story with a different source, or clear
+existing charges. The normal publication checks still apply; provider failures,
+unresolved requests, invalid budget settings, and editorial safety stops do not
+qualify. Subsequent editions can summarize normally as budget becomes available.
+
 ### Lead illustration fallback
 
 Subsequent editions may show a labeled 3:1 editorial illustration under the

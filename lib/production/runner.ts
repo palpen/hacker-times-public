@@ -12,6 +12,11 @@ import {articleLogEvent} from './run-log';
 import {processImage,type ImagePlan} from './image-runner';
 import type {ProductionEnv,Root,Snapshot,Publication,Source} from './types';
 class EditorialRetryError extends RequestError {constructor(readonly delayMs=1_000){super('Editorial generation has a bounded accounted retry available',503);}}
+type BudgetScope='daily'|'monthly'|'both';
+class ModelBudgetDenied extends RequestError {
+ constructor(readonly scope:BudgetScope){super('Model budget limit reached; no API call made',429);}
+}
+const budgetEditorialStatus='summary_unavailable_budget';
 type LocalRequest=(request:Request)=>Promise<Response>;
 type RunEnv=ProductionEnv & {_runToken?:string;_localRequest?:LocalRequest};
 export async function call(env:RunEnv,path:string,args:Record<string,unknown>={}){
@@ -20,7 +25,12 @@ export async function call(env:RunEnv,path:string,args:Record<string,unknown>={}
  // directly instead of making re-entrant network requests to the same object.
  // Collection batches retain separate invocations for their subrequest budgets.
  const response=await (env._localRequest&&path!=='collect-items'?env._localRequest(request):env.NEWSROOM.get(env.NEWSROOM.idFromName('production-v1')).fetch(request));
- if(!response.ok){const failure=await response.json() as {error:string;collection?:unknown};const details=parseCollectionDetails(failure.collection);if(details)throw new CollectionError(failure.error,details);throw new RequestError(failure.error,response.status);}
+ if(!response.ok){
+  const failure=await response.json() as {error:string;collection?:unknown;code?:unknown;budgetScope?:unknown};
+  const scope=failure.budgetScope;
+  if(path==='model-reserve'&&response.status===429&&failure.code==='model_budget_denied'&&(scope==='daily'||scope==='monthly'||scope==='both'))throw new ModelBudgetDenied(scope);
+  const details=parseCollectionDetails(failure.collection);if(details)throw new CollectionError(failure.error,details);throw new RequestError(failure.error,response.status);
+ }
  return response.json();
 }
 export function enabled(value:string|undefined,name:string){if(value!=='true')throw new RequestError(name+' is disabled pending launch authorization',503);}
@@ -61,7 +71,14 @@ async function writeCopy(env:RunEnv,source:Source,selected:Candidate){
   const key=await editorialRequestKey(env,selected,source),identity={key,generatedAt:source.generatedAt,storyId:selected.id};
   const reserve={...identity,cost,dailyLimit,monthlyLimit};
   type CopyResult=Awaited<ReturnType<typeof generateEditorialCopy>>;
-  let reservation=await call(env,'model-reserve',reserve) as {state:string;created?:boolean;retryAt?:number;attempt?:number;retryable?:boolean;draft?:unknown;receipt?:unknown;result?:CopyResult};
+  const reserveCopy=()=>call(env,'model-reserve',reserve) as Promise<{state:string;created?:boolean;retryAt?:number;attempt?:number;retryable?:boolean;draft?:unknown;receipt?:unknown;result?:CopyResult}>;
+  const withoutSummary=(error:unknown)=>{
+   if(!(error instanceof ModelBudgetDenied))throw error;
+   console.info(JSON.stringify({event:'hacker_times.editorial_budget_fallback',scope:error.scope,generatedAt:source.generatedAt,storyId:selected.id}));
+   return generateEditorialCopy({...source,kind:'unavailable',status:budgetEditorialStatus},selected,{apiKey:'',model,maxOutputTokens});
+  };
+  let reservation:Awaited<ReturnType<typeof reserveCopy>>;
+  try{reservation=await reserveCopy();}catch(error){return withoutSummary(error);}
   if(reservation.state==='unknown_resolved'||(reservation.state==='reserved'&&'unknownResolvedAt' in reservation)){
    return generateEditorialCopy({...source,kind:'unavailable',status:unresolvedEditorialStatus},selected,{apiKey:'',model,maxOutputTokens});
   }
@@ -71,7 +88,7 @@ async function writeCopy(env:RunEnv,source:Source,selected:Candidate){
   }
   if(reservation.state==='reserved'&&!reservation.created){
    const recovery=await call(env,'model-rejected',{key,generatedAt:source.generatedAt,storyId:selected.id}) as {recovered:boolean;retryable:boolean};
-   if(recovery.recovered)reservation=await call(env,'model-reserve',reserve) as typeof reservation;
+   if(recovery.recovered){try{reservation=await reserveCopy();}catch(error){return withoutSummary(error);}}
   }
   if(reservation.state==='completed'&&reservation.result){
    // Reuse editorial copy, never old selection metadata. A history candidate
@@ -119,10 +136,10 @@ export async function summarize(env:RunEnv,args:Record<string,unknown>){
   const status=await call(env,'status',{generatedAt:source.generatedAt}) as {articles:{id:number;revision:number}[]};
   const staged=status.articles.find(x=>x.id===selected.id);if(staged)return {id:selected.id,revision:staged.revision,unchanged:true};
   let result=await writeCopy(env,source,selected);
-  // Only an explicit insufficient-evidence outcome reaches recovery. Provider,
-  // safety, budget and transport failures retain their original workflow.
+  // Only insufficient source evidence can trigger a different source and a
+  // new paid reservation. A budget-denied story is already a final fallback.
   if(result.story.summarySource==='unavailable'&&source.kind!=='hn_post'&&source.kind!=='publisher_feed'&&
-     !['unavailable_http_404','unavailable_http_410','fetch_url_rejected'].includes(source.status)&&result.story.articleStatus!==unresolvedEditorialStatus){
+     !['unavailable_http_404','unavailable_http_410','fetch_url_rejected'].includes(source.status)&&result.story.articleStatus!==unresolvedEditorialStatus&&result.story.articleStatus!==budgetEditorialStatus){
    phase='recovery_error';
    const pin={generatedAt:source.generatedAt,id:source.id,sourceFingerprint:source.fingerprint};
    let recovered:Source|null=null;
@@ -139,7 +156,7 @@ export async function summarize(env:RunEnv,args:Record<string,unknown>){
   const story={...result.story,publisher:publisherFor(selected,source),summary:result.story.shortSummary??result.story.summary};
   phase='stage_error';
   const receipt=await call(env,'stage',{generatedAt:source.generatedAt,story,sourceFingerprint:source.fingerprint});
-  if(!story.summary)log(story.articleStatus===unresolvedEditorialStatus?'editorial_unresolved':'insufficient_source',source);
+  if(!story.summary){if(story.articleStatus!==budgetEditorialStatus)log(story.articleStatus===unresolvedEditorialStatus?'editorial_unresolved':'insufficient_source',source);}
   else if(source.htmlRedirect||source.kind==='publisher_feed'||source.kind==='archived_summary')log('recovered',source);
   return receipt;
  }catch(error){
