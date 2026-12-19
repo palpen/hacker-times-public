@@ -82,7 +82,9 @@ test('phone workflow has no inputs and is manual, main-only and production-gated
 
 test('manual refresh preview requires a fixed, dispatch-bound operation',async()=>{
  const calls=[];
- const env={NEWSROOM:{idFromName:x=>x,get:()=>({fetch:async req=>{
+ const env={NEWSROOM:{idFromName:x=>x,get:()=>({fetch:async (input,init)=>{
+  const req=new Request(input,init);
+  assert.equal(req.headers.get('content-length'),String(JSON.stringify({githubRun:'349/1'}).length));
   calls.push([new URL(req.url).pathname,await req.json()]);
   return Response.json({outcome:'queued'});
  }})}};

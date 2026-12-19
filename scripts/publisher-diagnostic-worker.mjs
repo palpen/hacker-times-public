@@ -18,13 +18,18 @@ const worker = {
       return response.json();
     };
     if(refresh){
-      const response=await send('manual-refresh',{githubRun:env.MANUAL_REFRESH_RUN});
-      const payload=await response.json().catch(()=>null);
+      const body=JSON.stringify({githubRun:env.MANUAL_REFRESH_RUN});
+      const response=await stub.fetch('https://newsroom.internal/manual-refresh',{
+        method:'POST',headers:{'Content-Type':'application/json','Content-Length':String(body.length)},body
+      });
+      const raw=await response.text();
+      let payload=null;
+      try{payload=JSON.parse(raw);}catch{/* Platform responses can be plain text. */}
       const reason=typeof payload?.error==='string'&&[
-        'GitHub dispatch identity required','Automatic publishing is disabled',
+        'GitHub dispatch identity required','Automatic publishing is disabled','Invalid JSON','Expected a JSON object',
         'Use the guarded expired-edition recovery','Explicit safety stop: no retry, reconstruction, fallback or alternate publisher',
       ].includes(payload.error)?payload.error:null;
-      return Response.json(response.ok?{outcome:payload?.outcome}:{stage:'newsroom',reason},{status:response.status,headers:{'X-Hacker-Times-Operator':'refresh'}});
+      return Response.json(response.ok?{outcome:payload?.outcome}:{stage:'newsroom',reason:reason??(payload?'Unclassified publisher error':'Non-JSON response from the Durable Object binding'),format:response.headers.get('Content-Type')?.split(';')[0]??null},{status:response.status,headers:{'X-Hacker-Times-Operator':'refresh'}});
     }
     if(recover){
       if(env.EXPIRED_BATCH_RECOVERY)return send('recover-expired-batch',JSON.parse(env.EXPIRED_BATCH_RECOVERY));
