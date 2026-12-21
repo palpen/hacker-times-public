@@ -150,7 +150,7 @@ test('headlines, source links, query strings and client data remain plain text',
   assert.equal(issue.stories[0].headline, title);
 });
 
-test('front page prioritizes supported stories and links a selected discussion to its replies', () => {
+test('front page honors published placements and links a selected discussion to its replies', () => {
   const thin = { ...article, id: 5, summarySource: 'page_description', placement: 'lead' };
   const selected = { ...article, placement: 'top' };
   const other = { ...article, id: 6, placement: 'section-only' };
@@ -162,9 +162,9 @@ test('front page prioritizes supported stories and links a selected discussion t
     author: 'reader',
     replies: 22,
   };
-  assert.equal(view.frontPageOrder(edition)[0], selected);
+  assert.equal(view.frontPageOrder(edition)[0], thin);
   const html = view.home(edition, [pick]);
-  assert.match(html, /<h1><a class="headline" href="\/story\/837">/);
+  assert.match(html, /<h1><a class="headline" href="\/story\/5">/);
   assert.match(html, /<h2><a href="\/discussion">Trending Comments on Hacker News<\/a><\/h2>/);
   assert.match(html, /class="thread-size" href="\/story\/837\?thread=901#comments"/);
   assert.match(html, /<strong>22 replies<\/strong>/);
