@@ -114,7 +114,8 @@ export async function article(url:string,options:{fullText?:boolean;originalTitl
   const {excerpt,description,pageTitle,publisher}=source;
   const available=!!(excerpt||description);
   return {...(target&&available?{htmlRedirect:true as const}:{}),articleStatus:available?'fetched':'insufficient_source_text',articlePublishedAt:extractPublicationDate(html,fetched.finalUrl),pageTitle,description,publisher,excerpt,...(feedUrl?{feedUrl}:{}),
-   imageCandidates:options.inspectImages?[...discovered].slice(0,MAX_PUBLISHER_IMAGE_CANDIDATES):available&&image&&publicUrl(image)?[image]:[],
+   // Illustration metadata is usable only when the source has readable text.
+   imageCandidates:!available?[]:options.inspectImages?[...discovered].slice(0,MAX_PUBLISHER_IMAGE_CANDIDATES):image&&publicFetchUrl(image)?[image]:[],
    ...(options.inspectImages&&available?{imageScan:uncertain||discovered.size>MAX_PUBLISHER_IMAGE_CANDIDATES?'partial' as const:'complete' as const}:{})};
  }catch(error){
   void response?.body?.cancel().catch(()=>{});

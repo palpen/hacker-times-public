@@ -42,6 +42,30 @@ async function author(s,fixture,selected,extra={},sourceExtra={}){
  const story={...selected,headline:selected.title,summary:'A fictional system demonstrates a synthetic operation.',shortSummary:'A fictional system demonstrates a synthetic operation.',summarySource:'article',publisher:'Fictional publisher',articleStatus:'fetched',image:null,imageAlt:'',imageCredit:'',...extra};
  return {story,sourceFingerprint:source.fingerprint,generatedAt:fixture.generatedAt};
 }
+test('an image-only lead pins unavailable source and stages without an editorial API call',async()=>{
+ const env={LIVE_FETCH_ENABLED:'true'};
+ const s=await setup(env),fixture=snapshot(await s.call('root')),lead=fixture.selectedStories[0];
+ env.NEWSROOM={idFromName:x=>x,get:()=>({fetch:request=>s.newsroom.fetch(request)})};
+ assert.equal(lead.placement,'lead');
+ await s.call('snapshot',{snapshot:fixture});
+ const before=globalThis.fetch,calls=[];
+ globalThis.fetch=async request=>{
+  calls.push(String(request));
+  assert.equal(String(request),lead.url);
+  return new Response('<html><head><title>Shared conversation</title><meta property="og:site_name" content="Example"><meta property="og:image" content="/cover.png"></head><body><img src="/second.png"></body></html>',{headers:{'Content-Type':'text/html'}});
+ };
+ try{
+  await api.summarize(env,{generatedAt:fixture.generatedAt,id:lead.id});
+  const source=await s.call('get-source',{generatedAt:fixture.generatedAt,id:lead.id});
+  assert.equal(source.kind,'unavailable');
+  assert.equal(source.status,'insufficient_source_text');
+  assert.equal(source.imageCandidate,undefined);
+  assert.equal(source.imageAlternatives,undefined);
+  assert.equal(source.imageScan,undefined);
+  assert.ok((await s.call('status',{generatedAt:fixture.generatedAt})).articles.some(row=>row.id===lead.id));
+  assert.deepEqual(calls,[lead.url]);
+ }finally{globalThis.fetch=before;}
+});
 test('synthetic complete staging, validation, atomic commit, archive and stale base',async()=>{
  const s=await setup(),base=await s.call('root'),fixture=snapshot(base);
  assert.equal(base.version,'empty');await assert.rejects(()=>s.call('edition'),/No published/);
