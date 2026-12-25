@@ -14,7 +14,7 @@ const bundle = await build({
 const moduleURL = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64');
 const {readerAsset} = await import(moduleURL);
 const request = (path,opts) => new Request('https://example.com' + path,opts);
-const client = await readerAsset(request('/reader.js?v=15')).text();
+const client = await readerAsset(request('/reader.js?v=16')).text();
 const theme = await readerAsset(request('/theme.js')).text();
 
 test('production serves only the requested reader resources and reuses the licensed masthead',async()=>{
@@ -246,6 +246,37 @@ test('Back restores Newest, pagination and open replies from fresh pages', async
   assert.match(back.more.outerHTML,/Updated/);
   assert.equal(back.branch.open,true);
   assert.equal(back.window.scrollY,1700);
+});
+
+test('Back restores focused replies by comment ID on the refreshed thread only',()=>{
+  const history = {state:{other:1},replaceState(value){this.state=structuredClone(value)}};
+  function visit(ids, entry=history) {
+    const window = Object.assign(new EventTarget(), {history:entry});
+    const branches = ids.map(id => ({parentElement:{id:'comment-'+id}, open:false}));
+    const nodes = {
+      '#issue':{textContent:JSON.stringify({stories:[{id:42,comments:41}],front:[42]})},
+      '#comments':{dataset:{id:42},hasAttribute:key=>key==='data-focused'},
+      '#discussion':{}, '.thread-root':{id:'comment-56'}, '[data-refresh]':{},
+      '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+      '#menu-panel':{},'#quick-search':{},'#theme':{},
+    };
+    runInNewContext(client,{
+      window,location:{pathname:'/story/42',search:'?thread=56'},
+      document:{querySelector:s=>nodes[s],querySelectorAll:s=>s==='#discussion details'?branches:[],addEventListener(){}},
+      localStorage:{getItem(){},setItem(){}},IntersectionObserver:class {observe(){}},
+    });
+    return {branches,leave:()=>window.dispatchEvent(new Event('pagehide'))};
+  }
+  const first = visit([61,62,63]);
+  first.branches[0].open = first.branches[1].open = true;
+  first.leave();
+  const back = visit([64,61,62]);
+  assert.deepEqual(back.branches.map(b=>b.open),[false,true,true]);
+  assert.equal(history.state.other,1);
+  back.branches[2].open = false;
+  back.leave();
+  assert.deepEqual(visit([61,62]).branches.map(b=>b.open),[true,false]);
+  assert.equal(visit([61],{}).branches[0].open,false);
 });
 
 test('a focused thread survives startup and a correction uses a same-origin form request',async()=>{
