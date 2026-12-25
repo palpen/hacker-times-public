@@ -105,6 +105,50 @@ test('newest drops removed branches and verifies each displayed item against HN'
   assert.equal(empty.unavailable, false);
 });
 
+test('newest retries interrupted pages immediately without skipping or repeating comments', async () => {
+  const { data, fetcher } = source(27);
+  const page = (offset) => discussion(story, { fetcher, sort: 'newest', offset });
+  const first = await page(0);
+  const saved = { ...data };
+  for (let id = 711; id <= 720; id++) delete data[id]; // Firebase returns 503.
+  const interrupted = await page(10);
+  assert.equal(interrupted.unavailable, true);
+  assert.deepEqual(interrupted.comments, []);
+
+  Object.assign(data, saved);
+  delete data[711];
+  const partial = await page(10);
+  assert.equal(partial.unavailable, true);
+  assert.deepEqual(partial.comments, []);
+
+  data[711] = saved[711];
+  const second = await page(10);
+  const last = await page(20);
+  assert.deepEqual(
+    [...first.comments, ...second.comments, ...last.comments].map((row) => row.id),
+    [813, 812, 811, ...Array.from({ length: 27 }, (_, i) => 727 - i)],
+  );
+  assert.equal(last.more, false);
+});
+
+test('newest advances past permanently missing pages, including the last page', async () => {
+  const { data, fetcher: upstream } = source(27);
+  for (let id = 701; id <= 720; id++) data[id].deleted = true;
+  const fetcher = (url) => {
+    if (url.endsWith('/720.json')) return Response.json(null);
+    if (url.endsWith('/719.json')) return new Response(null, { status: 404 });
+    if (url.endsWith('/718.json')) return new Response('x'.repeat(120001));
+    return upstream(url);
+  };
+  const options = { fetcher, sort: 'newest' };
+  for (const offset of [10, 20]) {
+    const page = await discussion(story, { ...options, offset });
+    assert.deepEqual(page.comments, []);
+    assert.equal(page.unavailable, false);
+    assert.equal(page.more, offset === 10);
+  }
+});
+
 test('newest limits verification to one page and never falls back to stale text', async () => {
   const { data, fetcher, urls } = source(30);
   delete data[813];
