@@ -300,7 +300,7 @@ test('Back restores focused replies by comment ID on the refreshed thread only',
   assert.equal(visit([61],{}).branches[0].open,false);
 });
 
-test('a focused thread survives startup and a correction uses a same-origin form request',async()=>{
+function focusedStory(fetch) {
   const discussion={innerHTML:'Freshly rendered reply tree'};
   const nodes={
     '#issue':{textContent:JSON.stringify({stories:[{id:42,comments:32}],front:[42]})},
@@ -312,11 +312,6 @@ test('a focused thread survives startup and a correction uses a same-origin form
   };
   let click, copied;
   const document={querySelector:s=>nodes[s]??null,querySelectorAll:()=>[],addEventListener(type,fn){if(type==='click')click=fn}};
-  const requests=[];
-  const fetch=async(url,options)=>{
-    requests.push([url,options]);
-    return Response.json({message:'Thank you'});
-  };
   const storage=new Map();
   const location={origin:'https://reader.example',pathname:'/story/42',search:'?thread=56&extra=1',reload() { this.reloaded=true }};
   runInNewContext(client,{
@@ -326,21 +321,32 @@ test('a focused thread survives startup and a correction uses a same-origin form
     IntersectionObserver:class {observe(){}},
     FormData:class {constructor(form){return form.fields}},
   });
+  const output={},button={};
+  const form={
+    action:'https://example.com/api/report',
+    fields:new URLSearchParams({id:'42',reason:'Wrong date'}),
+    querySelector:sel=>sel==='output'?output:button,
+    reset(){this.fields.set('reason','')},
+  };
+  const submit=()=>nodes['#correction'].onsubmit({preventDefault(){},target:form});
+  return {discussion,nodes,location,click,get copied(){return copied},form,output,button,submit};
+}
+
+test('a focused thread survives startup and a correction uses a same-origin form request',async()=>{
+  const requests=[];
+  const story=focusedStory(async(url,options)=>{
+    requests.push([url,options]);
+    return Response.json({message:'Thank you'});
+  });
+  const {discussion,nodes,location,click,form,output,button,submit}=story;
   assert.equal(requests.length,0);
   assert.equal(discussion.innerHTML,'Freshly rendered reply tree');
   nodes['[data-refresh]'].onclick();
   assert.equal(location.reloaded,true);
   await click({target:{closest:()=>({matches:selector=>selector==='.share'})}});
-  assert.equal(copied,'https://reader.example/story/42?thread=56#comments');
+  assert.equal(story.copied,'https://reader.example/story/42?thread=56#comments');
   assert.equal(nodes['#toast'].textContent,'Thread link copied');
-  const output={},button={};
-  const form={
-    action:'https://example.com/api/report',
-    fields:[['id','42'],['reason','Wrong date']],
-    querySelector:sel=>sel==='output'?output:button,
-    reset(){this.resetCalled=true},
-  };
-  await nodes['#correction'].onsubmit({preventDefault(){},target:form});
+  await submit();
   assert.equal(requests.length,1);
   const [url,options]=requests[0];
   assert.equal(url,form.action);
@@ -350,7 +356,34 @@ test('a focused thread survives startup and a correction uses a same-origin form
   assert.equal(String(options.body),'id=42&reason=Wrong+date');
   assert.equal(output.textContent,'Thank you');
   assert.equal(button.disabled,false);
-  assert.equal(form.resetCalled,true);
+  assert.equal(form.fields.get('reason'),'');
+});
+
+test('a successful correction retry keeps edits made while sending',async()=>{
+  const sent=[];
+  const {form,output,button,submit}=focusedStory(async(url,{body})=>{
+    sent.push(body.get('reason'));
+    if(sent.length===1) throw new TypeError('offline');
+    return Response.json({message:'Thank you'});
+  });
+  await submit();
+  assert.match(output.textContent,/try again/i);
+  assert.equal(form.fields.get('reason'),'Wrong date');
+  assert.equal(button.disabled,false);
+
+  const retry=submit();
+  assert.equal(button.disabled,true);
+  form.fields.set('reason','Wrong date: Monday, not Tuesday');
+  await retry;
+  assert.deepEqual(sent,['Wrong date','Wrong date']);
+  assert.equal(form.fields.get('reason'),'Wrong date: Monday, not Tuesday');
+  assert.match(output.textContent,/Thank you.*not sent/i);
+  assert.equal(button.disabled,false);
+
+  await submit();
+  assert.equal(sent[2],'Wrong date: Monday, not Tuesday');
+  assert.equal(form.fields.get('reason'),'');
+  assert.equal(output.textContent,'Thank you');
 });
 
 test('legacy dated homepages load matching highlights without changing current reading progress',async()=>{
