@@ -14,7 +14,7 @@ const bundle = await build({
 const moduleURL = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64');
 const {readerAsset} = await import(moduleURL);
 const request = (path,opts) => new Request('https://example.com' + path,opts);
-const client = await readerAsset(request('/reader.js?v=14')).text();
+const client = await readerAsset(request('/reader.js?v=15')).text();
 const theme = await readerAsset(request('/theme.js')).text();
 
 test('production serves only the requested reader resources and reuses the licensed masthead',async()=>{
@@ -188,6 +188,64 @@ test('pagination and nested replies keep the freshness of a refreshed discussion
     '/api/discussion/42?parent=42&offset=10&sort=ranked&since=12345',
     '/api/discussion/42?parent=51&offset=2&sort=ranked&since=12345',
   ]);
+});
+
+test('Back restores Newest, pagination and open replies from fresh pages', async () => {
+  const history = {replaceState(value){this.state=structuredClone(value)}};
+  const tick = () => new Promise(resolve=>setImmediate(resolve));
+  async function visit() {
+    const window = Object.assign(new EventTarget(), {history,scrollY:0,scrollTo(x,y){this.scrollY=y}});
+    const newest = {dataset:{order:'newest'},hasAttribute:()=>false,setAttribute(k,v){this[k]=v}};
+    const branch = {dataset:{branch:'51'},open:false};
+    const more = {dataset:{parent:'42',offset:'10',depth:'0',branch:''},closest:()=>more};
+    let click;
+    const root = {addEventListener(type,fn){if(type==='click')click=fn}};
+    const nodes = {
+      '#issue':{textContent:JSON.stringify({stories:[{id:42}],front:[42]})},
+      '#comments':{dataset:{id:42},hasAttribute:()=>false}, '#discussion':root, '#count':{},
+      '#menu-toggle':{setAttribute(){}}, '#search-toggle':{setAttribute(){}},
+      '#menu-panel':{}, '#quick-search':{}, '#theme':{},
+    };
+    const document = {
+      querySelector:s=>nodes[s]??null, addEventListener(){},
+      querySelectorAll(s) {
+        if(s.startsWith('[data-order]'))return [newest];
+        if(s==='#discussion [data-parent]')return [more];
+        if(s==='#discussion details')return [branch];
+        return [];
+      },
+    };
+    const calls = [];
+    runInNewContext(client,{
+      window,document,AbortSignal,location:{pathname:'/story/42',hash:''},
+      localStorage:{getItem:()=>null,setItem(){}}, IntersectionObserver:class {observe(){}},
+      fetch:async url=>{
+        calls.push(url);
+        const second=url.includes('offset=10');
+        return Response.json({total:12,more:!second,refreshedAt:678,
+          comments:second?[{id:51,text:'Updated',childCount:2}]:[]});
+      },
+    });
+    await tick();
+    return {window,newest,branch,more,calls,expand:()=>click({target:more})};
+  }
+  const first=await visit();
+  first.newest.onclick();
+  await tick();
+  first.expand();
+  await tick();
+  first.branch.open=true;
+  first.window.scrollY=1700;
+  first.window.dispatchEvent(new Event('pagehide'));
+  const back=await visit();
+  assert.deepEqual(back.calls,[
+    '/api/discussion/42?parent=42&offset=0&sort=newest&refresh=1',
+    '/api/discussion/42?parent=42&offset=10&sort=newest&since=678',
+  ]);
+  assert.equal(back.newest['aria-pressed'],'true');
+  assert.match(back.more.outerHTML,/Updated/);
+  assert.equal(back.branch.open,true);
+  assert.equal(back.window.scrollY,1700);
 });
 
 test('a focused thread survives startup and a correction uses a same-origin form request',async()=>{
