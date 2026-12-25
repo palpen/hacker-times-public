@@ -211,11 +211,15 @@ test('pagination and nested replies keep the freshness of a refreshed discussion
   ]);
 });
 
-test('Back restores Newest, pagination and open replies from fresh pages', async () => {
+test('Back restores Newest, pagination, open replies and related headline focus from fresh pages', async () => {
   const history = {replaceState(value){this.state=structuredClone(value)}};
   const tick = () => new Promise(resolve=>setImmediate(resolve));
-  async function visit() {
+  async function visit(ids=[43,44],interrupt=false) {
     const window = Object.assign(new EventTarget(), {history,scrollY:0,scrollTo(x,y){this.scrollY=y}});
+    const headlines = ids.map(id=>({
+      href:'/story/'+id,
+      focus(options){document.activeElement=this;this.preventScroll=options?.preventScroll},
+    }));
     const newest = {dataset:{order:'newest'},hasAttribute:()=>false,setAttribute(k,v){this[k]=v}};
     const branch = {dataset:{branch:'51'},open:false};
     const more = {dataset:{parent:'42',offset:'10',depth:'0',branch:''},closest:()=>more};
@@ -233,6 +237,7 @@ test('Back restores Newest, pagination and open replies from fresh pages', async
         if(s.startsWith('[data-order]'))return [newest];
         if(s==='#discussion [data-parent]')return [more];
         if(s==='#discussion details')return [branch];
+        if(s==='#article .listing a.headline')return headlines;
         return [];
       },
     };
@@ -247,8 +252,9 @@ test('Back restores Newest, pagination and open replies from fresh pages', async
           comments:second?[{id:51,text:'Updated',childCount:2}]:[]});
       },
     });
+    if(interrupt) window.dispatchEvent(new Event('keydown'));
     await tick();
-    return {window,newest,branch,more,calls,expand:()=>click({target:more})};
+    return {window,document,headlines,newest,branch,more,calls,expand:()=>click({target:more})};
   }
   const first=await visit();
   first.newest.onclick();
@@ -257,8 +263,9 @@ test('Back restores Newest, pagination and open replies from fresh pages', async
   await tick();
   first.branch.open=true;
   first.window.scrollY=1700;
+  first.headlines[0].focus();
   first.window.dispatchEvent(new Event('pagehide'));
-  const back=await visit();
+  const back=await visit([44,43]);
   assert.deepEqual(back.calls,[
     '/api/discussion/42?parent=42&offset=0&sort=newest&refresh=1',
     '/api/discussion/42?parent=42&offset=10&sort=newest&since=678',
@@ -267,6 +274,12 @@ test('Back restores Newest, pagination and open replies from fresh pages', async
   assert.match(back.more.outerHTML,/Updated/);
   assert.equal(back.branch.open,true);
   assert.equal(back.window.scrollY,1700);
+  assert.equal(back.document.activeElement,back.headlines[1]);
+  assert.equal(back.headlines[1].preventScroll,true);
+  assert.equal((await visit([44])).document.activeElement,undefined);
+  const interrupted=await visit([43],true);
+  assert.equal(interrupted.document.activeElement,undefined);
+  assert.equal(interrupted.window.scrollY,0);
 });
 
 test('Back restores focused replies by comment ID on the refreshed thread only',()=>{
