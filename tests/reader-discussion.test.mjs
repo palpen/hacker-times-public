@@ -131,6 +131,23 @@ test('newest retries interrupted pages immediately without skipping or repeating
   assert.equal(last.more, false);
 });
 
+test('newest waits for unindexed candidates before committing page boundaries', async () => {
+  const { data, fetcher } = source(17);
+  data[670].kids.unshift(900);
+  const options = { fetcher, sort: 'newest' };
+  const interrupted = await discussion(story, options);
+  assert.equal(interrupted.unavailable, true);
+  assert.deepEqual(interrupted.comments, []);
+
+  data[900] = { ...data[717], id: 900, time: 10900 };
+  const first = await discussion(story, options);
+  const second = await discussion(story, { ...options, offset: 10 });
+  assert.deepEqual(
+    [...first.comments, ...second.comments].map((row) => row.id),
+    [900, 813, 812, 811, ...Array.from({ length: 16 }, (_, i) => 717 - i)],
+  );
+});
+
 test('newest advances past permanently missing pages, including the last page', async () => {
   const { data, fetcher: upstream } = source(27);
   for (let id = 701; id <= 720; id++) data[id].deleted = true;
