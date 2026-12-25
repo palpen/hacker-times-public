@@ -89,6 +89,42 @@ test('existing bookmarks render on Saved stories without legacy timelines',()=>{
   assert.doesNotMatch(html,/Former timeline|Following|developing-news|data-follow/);
 });
 
+for (const removing of [false,true]) {
+  test(`a stale ${removing?'Remove':'Save'} does not undo another tab's bookmark action`,async()=>{
+    const story={id:42,headline:'News'},key='ht.reader.v1';
+    const storage=new Map([[key,JSON.stringify({saved:removing?{42:story}:{}})]]);
+    const localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
+    function tab(item) {
+      const button={
+        dataset:{save:'42'},matches:s=>s==='[data-save]',closest:()=>button,
+        setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]}
+      };
+      const nodes={
+        '#issue':{textContent:JSON.stringify({stories:[item],front:[42]})},'#toast':{},
+        '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+        '#menu-panel':{},'#quick-search':{},'#theme':{}
+      };
+      let click;
+      const document={
+        querySelector:s=>nodes[s]??null,querySelectorAll:s=>s==='[data-save]'?[button]:[],
+        addEventListener(name,fn){if(name==='click')click=fn}
+      };
+      runInNewContext(client,{
+        window:new EventTarget(),document,location:{pathname:'/archive/demo'},localStorage,
+        setTimeout(){},clearTimeout
+      });
+      return {button,click:()=>click({target:button})};
+    }
+    const first=tab(story),second=tab({...story,headline:'Older headline'});
+    await first.click();
+    assert.deepEqual(JSON.parse(storage.get(key)).saved,removing?{}:{42:story});
+    assert.equal(second.button.title,removing?'Remove bookmark':'Save story');
+    await second.click();
+    assert.deepEqual(JSON.parse(storage.get(key)).saved,removing?{}:{42:story});
+    assert.equal(second.button.title,removing?'Save story':'Remove bookmark');
+  });
+}
+
 test('scrolling to the visible front-page footer advances only tracked reading progress',()=>{
   const issue={timestamp:20,front:[2,3],stories:[{id:2,comments:9},{id:3,comments:5}]};
   const previous={base:{time:10,front:[1]},opened:{2:11},saved:{1:{id:1}},
