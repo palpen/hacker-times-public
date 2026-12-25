@@ -71,6 +71,38 @@ test('a previous headlines-only preference cannot hide the paper or its comments
   assert.equal(classes.has('compact'),false);
 });
 
+test('Escape returns shortcut search to the focused comment and header search to its toggle',()=>{
+  const window=new EventTarget();
+  const control=tagName=>({tagName,setAttribute(){},focus(){document.activeElement=this}});
+  const comment=control('A'), search=control('BUTTON'), query=control('INPUT');
+  const nodes={
+    '#issue':{textContent:JSON.stringify({stories:[],front:[]})},
+    '#menu-toggle':control('BUTTON'),'#search-toggle':search,'#query':query,
+    '#menu-panel':{},'#quick-search':{},'#theme':{}
+  };
+  const document={querySelector:s=>nodes[s]??null,querySelectorAll:()=>[],addEventListener(){}};
+  runInNewContext(client,{window,document,location:{pathname:'/story/42'}});
+  const press=key=>window.dispatchEvent(Object.assign(new Event('keydown'),{key}));
+
+  comment.focus();
+  press('/');
+  assert.equal(document.activeElement,query);
+  press('Escape');
+  assert.equal(document.activeElement,comment);
+  assert.equal(nodes['#quick-search'].hidden,true);
+
+  search.onclick({preventDefault(){}});
+  assert.equal(document.activeElement,query);
+  press('Escape');
+  assert.equal(document.activeElement,search);
+
+  comment.focus();
+  press('/');
+  comment.focus=()=>{}; // The original comment is no longer focusable.
+  press('Escape');
+  assert.equal(document.activeElement,search);
+});
+
 test('existing bookmarks render on Saved stories without legacy timelines',()=>{
   const state={saved:{42:{id:42,headline:'News & views',publisher:'Paper',category:'Culture'}},
     following:{a:{id:'a',title:'Former timeline'}}};
