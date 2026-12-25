@@ -21,6 +21,7 @@ const version = 'e-' + 'a'.repeat(24);
 const stories = edition.stories;
 const archiveDate = '2023-12-31';
 const archivedStory = { ...stories[0], id: 77000001, placement: 'lead' };
+const archivedDesk = { ...stories[1], id: 77000002, placement: 'section', category: 'Technology' };
 const story = stories[0].id;
 const commentId = (id) => id + 10000;
 const byId = (id) => stories.find((s) => s.id === id);
@@ -41,7 +42,7 @@ const env = {
               return Response.json({ dates: [archiveDate] });
             case '/edition':
               if (args.date === archiveDate) {
-                return Response.json({ version, edition: { ...edition, stories: [archivedStory] } });
+                return Response.json({ version, edition: { ...edition, stories: [archivedStory, archivedDesk] } });
               }
               return Response.json({ version, edition, html: 'old template' });
             case '/reader-story':
@@ -66,6 +67,23 @@ const indexed = (id, parent_id, story_id, children = []) => ({
   author: 'person' + id,
   text: 'Why would saving a smaller file make the browser load so much faster than before?',
   children,
+});
+
+test('desk links keep the selected edition without pinning the current front page', async () => {
+  const saved = await (await get('/?date=' + archiveDate + '&extra=ignored')).text();
+  const heading = /class="section-heading"><a href="([^"]+)">Technology<\/a>/;
+  const href = saved.match(heading)?.[1];
+  assert.equal(href, '/section/technology?date=' + archiveDate);
+  const desk = await (await get(href)).text();
+  assert.ok(desk.includes(`data-save="${archivedDesk.id}"`));
+  for (const html of [saved, desk]) {
+    for (const [, link] of html.matchAll(/href="(\/section\/[^"]+)"/g)) {
+      assert.ok(link.endsWith('?date=' + archiveDate), link);
+    }
+  }
+  const current = await (await get('/')).text();
+  assert.equal(current.match(heading)?.[1], '/section/technology');
+  assert.doesNotMatch(current, /href="\/section\/[^"]+\?/);
 });
 
 test('archive bookmarks have story data even for picks absent from the current edition', async () => {
