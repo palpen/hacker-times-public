@@ -14,7 +14,7 @@ const bundle = await build({
 const moduleURL = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64');
 const {readerAsset} = await import(moduleURL);
 const request = (path,opts) => new Request('https://example.com' + path,opts);
-const client = await readerAsset(request('/reader.js?v=15')).text();
+const client = await readerAsset(request('/reader.js?v=16')).text();
 const theme = await readerAsset(request('/theme.js')).text();
 
 test('production serves only the requested reader resources and reuses the licensed masthead',async()=>{
@@ -90,7 +90,7 @@ test('existing bookmarks render on Saved stories without legacy timelines',()=>{
 });
 
 for (const removing of [false,true]) {
-  test(`a stale ${removing?'Remove':'Save'} does not undo another tab's bookmark action`,async()=>{
+  function setup() {
     const story={id:42,headline:'News'},key='ht.reader.v1';
     const storage=new Map([[key,JSON.stringify({saved:removing?{42:story}:{}})]]);
     const localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
@@ -100,7 +100,8 @@ for (const removing of [false,true]) {
         setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]}
       };
       const nodes={
-        '#issue':{textContent:JSON.stringify({stories:[item],front:[42]})},'#toast':{},
+        '#issue':{textContent:JSON.stringify({stories:[item],front:[42]})},
+        '#toast':{hidden:true},'#bookmark-status':{},
         '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
         '#menu-panel':{},'#quick-search':{},'#theme':{}
       };
@@ -113,8 +114,28 @@ for (const removing of [false,true]) {
         window:new EventTarget(),document,location:{pathname:'/archive/demo'},localStorage,
         setTimeout(){},clearTimeout
       });
-      return {button,click:()=>click({target:button})};
+      return {button,nodes,click:()=>click({target:button})};
     }
+    return {story,key,storage,localStorage,tab};
+  }
+
+  test(`bookmark ${removing?'removal':'save'} announces success without covering links`,async()=>{
+    const {story,tab,localStorage}=setup();
+    const {button,nodes,click}=tab(story);
+    await click();
+    assert.equal(nodes['#toast'].hidden,true,'bookmark feedback must not cover the comment link');
+    assert.equal(nodes['#bookmark-status'].textContent,removing?'Bookmark removed':'Saved on this device');
+    assert.equal(button['aria-pressed'],String(!removing));
+
+    localStorage.setItem=()=>{throw Error('Storage full')};
+    await click();
+    assert.equal(nodes['#bookmark-status'].textContent,'');
+    assert.equal(nodes['#toast'].hidden,false);
+    assert.match(nodes['#toast'].textContent,/Device storage unavailable/);
+  });
+
+  test(`a stale ${removing?'Remove':'Save'} does not undo another tab's bookmark action`,async()=>{
+    const {story,key,storage,tab}=setup();
     const first=tab(story),second=tab({...story,headline:'Older headline'});
     await first.click();
     assert.deepEqual(JSON.parse(storage.get(key)).saved,removing?{}:{42:story});
