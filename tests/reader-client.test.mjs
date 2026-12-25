@@ -89,6 +89,54 @@ test('existing bookmarks render on Saved stories without legacy timelines',()=>{
   assert.doesNotMatch(html,/Former timeline|Following|developing-news|data-follow/);
 });
 
+test('removing a focused bookmark keeps Tab at the next saved story',async()=>{
+  let saved=JSON.stringify({saved:Object.fromEntries([1,2,3,4].map(id=>[id,{id}]))});
+  let click;
+  const list={
+    set innerHTML(html){
+      document.activeElement=null;
+      this.children=Array.from(html.matchAll(/data-save="(\d+)"/g),([,id])=>({
+        id,focus(){document.activeElement=this},
+        button:{
+          dataset:{save:id},closest(){return this},matches:s=>s==='[data-save]',
+          setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]}
+        }
+      }));
+      if(!this.children.length) this.children.push({focus(){document.activeElement=this}});
+    },
+    get lastElementChild(){return this.children.at(-1)}
+  };
+  const nodes={
+    '#issue':{textContent:JSON.stringify({stories:[],front:[]})},'#personal':list,'#bookmark-status':{},
+    '#menu-toggle':{setAttribute(){}},'#search-toggle':{setAttribute(){}},
+    '#menu-panel':{},'#quick-search':{},'#theme':{}
+  };
+  const document={
+    querySelector:s=>nodes[s]??null,
+    querySelectorAll:s=>s.endsWith('[data-save]')?list.children.map(row=>row.button).filter(Boolean):[],
+    addEventListener(name,fn){if(name==='click') click=fn}
+  };
+  runInNewContext(client,{
+    window:new EventTarget(),document,location:{pathname:'/saved'},
+    localStorage:{getItem:()=>saved,setItem:(_,value)=>saved=value}
+  });
+  async function remove(index){
+    const target=list.children[index].button;
+    document.activeElement=target;
+    await click({target});
+  }
+  assert.equal(document.activeElement,null);
+  await remove(1);
+  assert.equal(document.activeElement?.id,'2');
+  assert.equal(document.activeElement.tabIndex,-1);
+  await remove(2);
+  assert.equal(document.activeElement?.id,'2');
+  await remove(0);
+  await remove(0);
+  assert.equal(document.activeElement,list.children[0]);
+  assert.deepEqual(JSON.parse(saved).saved,{});
+});
+
 for (const removing of [false,true]) {
   function setup() {
     const story={id:42,headline:'News'},key='ht.reader.v1';
