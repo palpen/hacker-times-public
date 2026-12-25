@@ -19,6 +19,8 @@ const edition = JSON.parse(readFileSync('data/published-seed.json'));
 const origin = 'https://reader.example';
 const version = 'e-' + 'a'.repeat(24);
 const stories = edition.stories;
+const archiveDate = '2023-12-31';
+const archivedStory = { ...stories[0], id: 77000001, placement: 'lead' };
 const story = stories[0].id;
 const commentId = (id) => id + 10000;
 const byId = (id) => stories.find((s) => s.id === id);
@@ -35,7 +37,12 @@ const env = {
         async fetch(request) {
           const args = await request.json();
           switch (new URL(request.url).pathname) {
+            case '/archive':
+              return Response.json({ dates: [archiveDate] });
             case '/edition':
+              if (args.date === archiveDate) {
+                return Response.json({ version, edition: { ...edition, stories: [archivedStory] } });
+              }
               return Response.json({ version, edition, html: 'old template' });
             case '/reader-story':
               return Response.json(byId(args.id) ?? null);
@@ -59,6 +66,14 @@ const indexed = (id, parent_id, story_id, children = []) => ({
   author: 'person' + id,
   text: 'Why would saving a smaller file make the browser load so much faster than before?',
   children,
+});
+
+test('archive bookmarks have story data even for picks absent from the current edition', async () => {
+  const html = await (await get('/archive')).text();
+  assert.ok(html.includes(`data-save="${archivedStory.id}"`));
+  const issue = JSON.parse(html.match(/id="issue">([^<]+)</)[1]);
+  assert.ok(issue.stories.find((s) => s.id === archivedStory.id)?.headline);
+  assert.ok(!issue.front.includes(archivedStory.id));
 });
 
 test('the front page and discussion desk link highlighted comments to their exact local branches', async (t) => {
