@@ -76,6 +76,23 @@ test('ranked honors server order, caches both sources, paginates without duplica
   assert.equal(urls.length, 3);
 });
 
+test('ranked retries a partial continuation without skipping an unindexed comment', async () => {
+  const { data, fetcher } = source();
+  data.index.children = data.index.children.filter((c) => c.id !== 702);
+  const first = await discussion(story, { fetcher });
+  assert.equal(first.more, true);
+  const more = async () => {
+    const { unavailable, comments } = await discussion(story, { fetcher, offset: 10 });
+    return { unavailable, ids: comments.map((c) => c.id) };
+  };
+
+  const saved = data[702];
+  delete data[702]; // Firebase returns 503 for one of the two remaining comments.
+  assert.deepEqual(await more(), { unavailable: true, ids: [] });
+  data[702] = saved;
+  assert.deepEqual(await more(), { unavailable: false, ids: [702, 701] });
+});
+
 test('newest includes nested replies and suppresses duplicate previews', async () => {
   const { fetcher } = source(1);
   const page = await discussion(story, { fetcher, sort: 'newest' });
