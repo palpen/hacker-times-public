@@ -37,12 +37,12 @@ export class SiteMonitor {
     if(notice)state.publisherMail={...state.publisherMail,[notice.kind]:notice.id};
     if(notification==='failure'&&(!notice||checks.find(check=>check.name==='availability')?.ok))state.alerted=true;
     if(notification==='recovery'&&(!notice||notice.kind==='replacement')){
-     state.alerted=false;delete state.since;
+     state.alerted=false;delete state.since;delete state.firstFailureChecks;
     }
     await this.ctx.storage.put('state',state);
    }catch{
     state.emailFailed=true;await this.ctx.storage.put('state',state);
-    console.error(JSON.stringify({event:'hacker_times.monitor',outcome:'email_failed',notification:notice?.kind??publicNotice}));
+    console.error(JSON.stringify({event:'hacker_times.monitor',outcome:'email_failed',notification:notice?.kind??publicNotice,checkedAt:state.checkedAt,checks:state.checks}));
     throw Error('Monitor email failed; inspect configuration and delivery status');
    }
   }
@@ -54,11 +54,11 @@ export class SiteMonitor {
     await this.ctx.storage.put('state',state);
    }catch{
     state.emailFailed=true;await this.ctx.storage.put('state',state);
-    console.error(JSON.stringify({event:'hacker_times.monitor',outcome:'email_failed',notification:'model_budget'}));
+    console.error(JSON.stringify({event:'hacker_times.monitor',outcome:'email_failed',notification:'model_budget',checkedAt:state.checkedAt,checks:state.checks}));
     throw Error('Monitor email failed; inspect configuration and delivery status');
    }
   }
-  console.info(JSON.stringify({event:'hacker_times.monitor',outcome:checks.every(c=>c.ok)?'healthy':'unhealthy',notification:notice?.kind??publicNotice??null,budgetNotification:!!budget,failures:state.failures,publisherRecoveryConnected:state.publisherRecoveryConnected}));
+  console.info(JSON.stringify({event:'hacker_times.monitor',outcome:checks.every(c=>c.ok)?'healthy':'unhealthy',notification:notice?.kind??publicNotice??null,budgetNotification:!!budget,failures:state.failures,checkedAt:state.checkedAt,checks:state.checks,publisherRecoveryConnected:state.publisherRecoveryConnected}));
   return Response.json({checked:true});
  }
 }

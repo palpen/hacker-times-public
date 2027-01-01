@@ -35,6 +35,77 @@ test('probes reject redirects, stale 200s, malformed JSON, and transport errors'
  assert.ok((await core.probe(async()=>{throw Error('private upstream details');})).every(c=>!c.ok&&!c.detail.includes('private')));
  assert.equal((await core.probe(async()=>new Response('not json')))[1].ok,false);
 });
+test('stale 503 responses retain bounded public evidence without exposing raw errors',async()=>{
+ const now=Date.parse('2026-12-27T23:17:30Z'),version='e-'+'a'.repeat(24),generatedAt='2026-12-27T22:30:00.000Z';
+ const run=async(response,homepage=version)=>core.probe(async url=>url.endsWith('/readyz')?response:
+  new Response(null,{status:200,headers:{'X-Edition-Version':homepage}}),now);
+ const [home,freshness]=await run(Response.json({status:'stale',generatedAt,publicationVersion:version,ageSeconds:9,
+  rawError:'fictional private failure'}, {status:503}));
+ assert.equal(home.version,version);
+ assert.deepEqual(freshness,{name:'freshness',ok:false,detail:'HTTP 503 (stale edition)',version,generatedAt,ageSeconds:2850});
+ assert.equal((await run(Response.json({status:'unavailable',error:'fictional private failure'},{status:503})))[1].detail,'HTTP 503 (publication unavailable)');
+ assert.equal((await run(Response.json({status:'invalid_timestamp',generatedAt:null,publicationVersion:version},{status:503})))[1].detail,'HTTP 503 (invalid edition timestamp)');
+ for(const response of [
+  Response.json({status:'fictional private failure',publicationVersion:'fictional secret',generatedAt},{status:503}),
+  Response.json({status:'stale',generatedAt,publicationVersion:'fictional secret'},{status:503}),
+  Response.json({status:'stale',generatedAt,publicationVersion:version,ignored:'x'.repeat(5000)},{status:503}),
+  new Response('<html>fictional private failure</html>',{status:503}),
+  new Response('not json',{status:503,headers:{'Content-Type':'application/json'}}),
+ ]){
+  const [home,check]=await run(response,'fictional private header');
+  assert.equal(home.version,undefined);
+  assert.deepEqual(check,{name:'freshness',ok:false,detail:'HTTP 503'});
+ }
+ const invalidTime=(await run(Response.json({status:'stale',generatedAt:'fictional secret',publicationVersion:version},{status:503})))[1];
+ assert.deepEqual(invalidTime,{name:'freshness',ok:false,detail:'HTTP 503',version},'only the validated identifier is retained');
+ const bad=await run(Response.json({status:'ready',generatedAt,publicationVersion:version}));
+ assert.equal(bad[1].ok,false,'a stale HTTP 200 must still fail');
+ assert.equal(bad[1].ageSeconds,2850);
+ const other='e-'+'b'.repeat(24);
+ const mismatched=await run(Response.json({status:'ready',generatedAt:new Date(now).toISOString(),publicationVersion:other}));
+ assert.ok(mismatched.every(c=>c.ok),'a publication between probes must not create a new failure');
+ const state=core.transition({...core.initialState(),alerted:true},mismatched,10,now).state;
+ assert.match(core.alertMessage('recovery',state).text,/different edition IDs/);
+});
+
+test('failure and recovery emails preserve the first observed edition across retries and clear it afterward',async()=>{
+ const data=new Map(),emails=[],storage={get:async key=>structuredClone(data.get(key)),put:async(key,value)=>data.set(key,structuredClone(value))};
+ let now=Date.parse('2026-12-27T23:15:00Z'),old='e-'+'a'.repeat(24),fresh='e-'+'b'.repeat(24),version=old,ready=false,mailFails=false;
+ const previousSnapshot='2026-12-27T22:29:00.000Z',newSnapshot='2026-12-27T23:30:00.000Z';
+ const env={ALERT_TO:'ops@example.com',ALERT_FROM:'alerts@example.com',EMAIL:{send:async message=>{
+  if(mailFails)throw Error('fictional temporary mail failure');emails.push(message);
+ }}};
+ const originalFetch=globalThis.fetch,originalNow=Date.now;
+ Date.now=()=>now;
+ globalThis.fetch=async url=>url.endsWith('/readyz')?Response.json({
+  status:ready?'ready':'stale',generatedAt:ready?newSnapshot:previousSnapshot,publicationVersion:version,
+  privateError:'synthetic private error',
+ },{status:ready?200:503}):new Response(null,{status:200,headers:{'X-Edition-Version':version}});
+ let monitor=new SiteMonitor({storage},env);
+ const tick=()=>monitor.fetch(new Request('https://internal/tick',{method:'POST',body:JSON.stringify({scheduledTime:now})}));
+ const advance=()=>{now+=300000;return tick();};
+ try{
+  await tick();assert.equal(emails.length,0);
+  mailFails=true;await assert.rejects(advance,/Monitor email failed/);
+  mailFails=false;monitor=new SiteMonitor({storage},env);await advance();
+  assert.equal(emails.length,1);
+  assert.match(emails[0].text,/HTTP 503 \(stale edition\)/);
+  assert.ok(emails[0].text.includes(previousSnapshot));
+  assert.ok(emails[0].text.includes(old));
+  assert.match(emails[0].text,/age 56m 0s/);
+  assert.match(emails[0].text,/First failed observation:[\s\S]*age 46m 0s/);
+  assert.doesNotMatch(emails[0].text,/synthetic private error/);
+  ready=true;version=fresh;
+  await advance();assert.equal(emails.length,2);
+  assert.ok(emails[1].text.includes(newSnapshot));
+  assert.ok(emails[1].text.includes(fresh));
+  assert.ok(emails[1].text.includes(previousSnapshot));
+  assert.ok(emails[1].text.includes(old));
+  assert.equal(data.get('state').firstFailureChecks,undefined);
+  await advance();assert.equal(emails.length,2);
+ }finally{globalThis.fetch=originalFetch;Date.now=originalNow;}
+});
+
 test('persisted monitor retries failed emails, deduplicates ticks, and survives object recreation',async()=>{
  const data=new Map(),emails=[];let failMail=false,down=true;
  const storage={get:async key=>structuredClone(data.get(key)),put:async(key,value)=>data.set(key,structuredClone(value))};

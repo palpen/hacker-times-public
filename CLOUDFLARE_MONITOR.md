@@ -12,6 +12,17 @@ The next healthy check sends one recovery email. A healthy check means both
 endpoints pass; readiness JSON must also identify a published edition with a
 snapshot no older than 45 minutes. Redirects, network errors, malformed readiness
 responses, and non-200 responses fail. Requests time out after 10 seconds.
+When readiness reports a stale edition as HTTP 503, the monitor reads the bounded
+public JSON response instead of discarding it. Public failure and recovery emails include
+the validated edition version, snapshot timestamp, and measured age when available,
+including the first failed observation. If the homepage and readiness return
+different edition IDs, the email notes the mismatch without treating it as a
+new failure (the probes may straddle a publication). Invalid timestamps and publication
+unavailability are distinguished from generic HTTP failures; malformed or oversized
+responses fall back to a generic status. Monitor logs retain the current sanitized
+checks. Compare these observations with publisher invocation logs; they do not
+establish a scheduler, collection, or budget root cause on their own.
+
 A missing monitoring interval resets failure confirmation. Repeated or older
 cron slots cannot produce duplicate observations.
 
